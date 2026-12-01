@@ -10,10 +10,6 @@ import { useToast } from "../lib/toast";
 
 // ==========================================
 // バリスタ画面（BaristaView - 製造専用）
-// 現場改善：
-// - 製造タスクを「ドリンク / フード / その他」に分けて表示
-// - 同じ商品が2つ以上のとき「× 2」を大きく強調表示して見落とし防止
-// - 各商品に「作り完了」ボタンを設置（お渡しは別画面の ServeView で管理）
 // ==========================================
 export default function BaristaView({
   orders,
@@ -35,6 +31,8 @@ export default function BaristaView({
   const { showError, showToast } = useToast();
   const [showSoldOutPanel, setShowSoldOutPanel] = useState(false);
   const [togglingId, setTogglingId] = useState<string | null>(null);
+  // 「すべて作り完了」ボタンを押して確定するまではカードを残し、全品チェック完了後に確定させる
+  const [dismissedOrderIds, setDismissedOrderIds] = useState<Set<string>>(new Set());
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -42,13 +40,20 @@ export default function BaristaView({
     return () => clearInterval(timer);
   }, []);
 
-  // まだ「作り完了」になっていない商品を含む注文だけを抽出
+  // 未確定の注文（全品チェック済みの注文も、下の「製造完了を確定」を押すまでは画面に表示）
   const unmadeOrders = useMemo(
-    () => orders.filter((o) => o.status === "pending" && o.items.some((it) => !it.prepared && !it.served)),
-    [orders]
+    () =>
+      orders.filter((o) => {
+        if (o.status !== "pending") return false;
+        if (dismissedOrderIds.has(o.id)) return false;
+        // すでにレジで全品手渡し済みの注文は除外
+        if (o.items.every((it) => it.served)) return false;
+        return true;
+      }),
+    [orders, dismissedOrderIds]
   );
 
-  // 商品ごとの「作り完了（prepared）」トグル
+  // 商品ごとの「作り完了（prepared）」チェック
   const handleTogglePrepared = async (order: Order, itemId: string) => {
     const newItems: CartItem[] = order.items.map((it) =>
       it.id === itemId ? { ...it, prepared: !it.prepared } : it
@@ -61,15 +66,18 @@ export default function BaristaView({
     }
   };
 
-  // 注文内の全商品を一括で「作り完了」にする
-  const handleMarkAllPrepared = async (order: Order) => {
-    const newItems: CartItem[] = order.items.map((it) => ({ ...it, prepared: true }));
+  // 全メニューにチェックが入った後、製造完了を確定してリストから消す
+  const handleConfirmOrderPrepared = async (order: Order) => {
+    const allChecked = order.items.every((it) => it.prepared || it.served);
+    if (!allChecked) return;
     try {
+      const newItems: CartItem[] = order.items.map((it) => ({ ...it, prepared: true }));
       await updateDoc(doc(db, "orders", order.id), { items: newItems });
-      showToast(`${order.ticketNumber ? `No. ${order.ticketNumber}` : "オーダー"} の製造を完了しました`);
+      setDismissedOrderIds((prev) => new Set(prev).add(order.id));
+      showToast(`${order.ticketNumber ? `No. ${order.ticketNumber}` : `#${order.orderNumber}`} の製造を完了しました`);
     } catch (e) {
       console.error(e);
-      showError("一括完了の更新に失敗しました。");
+      showError("完了の更新に失敗しました。");
     }
   };
 
@@ -99,7 +107,7 @@ export default function BaristaView({
     }
   };
 
-  // カテゴリ別（ドリンク / フード / その他）の未製造タスク集計
+  // カテゴリ別の未製造タスク集計（まだチェックが入っていない商品のみ）
   const categorySummary = useMemo(() => {
     const byCat: Record<string, Record<string, { total: number; hot: number; ice: number }>> = {};
     unmadeOrders.forEach((order) => {
@@ -116,7 +124,6 @@ export default function BaristaView({
     return byCat;
   }, [unmadeOrders]);
 
-  // 表示するカテゴリ一覧（設定のカテゴリ順 + 該当なしカテゴリも枠として表示するか判定）
   const orderedCategoryNames = useMemo(() => {
     const base = categories.map((c) => c.name);
     const extra = Object.keys(categorySummary).filter((name) => !base.includes(name));
@@ -138,8 +145,8 @@ export default function BaristaView({
 
   const urgencyStyles: Record<string, { border: string; badge: string }> = {
     normal: { border: "border-zinc-200", badge: "bg-zinc-100 text-zinc-600" },
-    warn: { border: "border-amber-400 ring-1 ring-amber-200", badge: "bg-amber-100 text-amber-800" },
-    danger: { border: "border-red-400 ring-1 ring-red-200", badge: "bg-red-100 text-red-700" },
+    warn: { border: "border-amber-500 ring-1 ring-amber-200", badge: "bg-amber-100 text-amber-800" },
+    danger: { border: "border-red-600 ring-1 ring-red-200", badge: "bg-red-100 text-red-700" },
   };
 
   return (
@@ -147,16 +154,16 @@ export default function BaristaView({
       {/* ヘッダーバー */}
       <div className="bg-white rounded-lg border border-zinc-200 px-4 py-3 flex flex-wrap gap-3 justify-between items-center">
         <div className="flex items-center gap-3">
-          <span className="text-xs font-extrabold uppercase tracking-[0.14em] text-zinc-400">MAKING QUEUE</span>
-          <span className="text-sm font-bold text-zinc-900 tnum">
-            未製造 <span className="text-lg font-extrabold">{unmadeOrders.length}</span> 件（残り {totalUnmadeItems} 品）
+          <span className="text-xs font-bold uppercase tracking-[0.14em] text-zinc-400">MAKING QUEUE</span>
+          <span className="text-sm font-semibold text-zinc-900 tnum">
+            未製造 <span className="text-lg font-bold">{unmadeOrders.length}</span> 件（残り {totalUnmadeItems} 品）
           </span>
         </div>
 
         <div className="flex items-center gap-2">
           <button
             onClick={onToggleSound}
-            className={`text-xs font-bold px-3 py-1.5 rounded-md border transition-colors ${
+            className={`text-xs font-semibold px-3 py-1.5 rounded-md border transition-colors ${
               soundOn ? "bg-zinc-900 text-white border-zinc-900" : "bg-white text-zinc-500 border-zinc-300 hover:bg-zinc-50"
             }`}
           >
@@ -164,7 +171,7 @@ export default function BaristaView({
           </button>
           <button
             onClick={() => setShowSoldOutPanel((v) => !v)}
-            className={`text-xs font-bold px-3 py-1.5 rounded-md border transition-colors ${
+            className={`text-xs font-semibold px-3 py-1.5 rounded-md border transition-colors ${
               showSoldOutPanel ? "bg-zinc-900 text-white border-zinc-900" : "bg-white text-zinc-700 border-zinc-300 hover:bg-zinc-50"
             }`}
           >
@@ -181,7 +188,7 @@ export default function BaristaView({
       {/* 在庫・品切れ管理パネル */}
       {showSoldOutPanel && (
         <div className="bg-white rounded-lg border border-zinc-200 p-4">
-          <div className="text-xs font-extrabold uppercase tracking-wider text-zinc-500 mb-3">在庫・品切れの即時切替</div>
+          <div className="text-xs font-bold uppercase tracking-wider text-zinc-500 mb-3">在庫・品切れの即時切替</div>
           {menuItems.length === 0 ? (
             <p className="text-xs text-zinc-400 py-2">メニューがありません。</p>
           ) : (
@@ -198,10 +205,10 @@ export default function BaristaView({
                     disabled={togglingId === item.id}
                     className="flex-1 flex justify-between items-center gap-2 text-left min-w-0"
                   >
-                    <span className={`text-xs font-bold truncate ${item.soldOut ? "text-red-500 line-through" : "text-zinc-800"}`}>
+                    <span className={`text-xs font-semibold truncate ${item.soldOut ? "text-red-500 line-through" : "text-zinc-800"}`}>
                       {item.name}
                     </span>
-                    <span className={`shrink-0 text-[10px] font-extrabold px-2 py-0.5 rounded ${item.soldOut ? "bg-red-600 text-white" : "bg-emerald-50 text-emerald-700"}`}>
+                    <span className={`shrink-0 text-[10px] font-bold px-2 py-0.5 rounded ${item.soldOut ? "bg-red-600 text-white" : "bg-emerald-50 text-emerald-700"}`}>
                       {item.soldOut ? "品切" : "販売中"}
                     </span>
                   </button>
@@ -214,7 +221,7 @@ export default function BaristaView({
                       >
                         −
                       </button>
-                      <span className={`w-7 text-center text-xs font-extrabold tnum ${item.stock === 0 ? "text-red-600" : "text-zinc-900"}`}>
+                      <span className={`w-7 text-center text-xs font-bold tnum ${item.stock === 0 ? "text-red-600" : "text-zinc-900"}`}>
                         {item.stock}
                       </span>
                       <button
@@ -233,7 +240,7 @@ export default function BaristaView({
         </div>
       )}
 
-      {/* カテゴリ別 製造タスク一覧（ドリンク / フード / その他 を明確に分けて表示） */}
+      {/* カテゴリ別 製造タスク一覧 */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {orderedCategoryNames.map((catName) => {
           const summary = categorySummary[catName] || {};
@@ -243,8 +250,8 @@ export default function BaristaView({
           return (
             <div key={catName} className="bg-white rounded-lg border border-zinc-200 p-4 flex flex-col">
               <div className="flex items-center justify-between pb-2.5 mb-3 border-b border-zinc-100">
-                <span className="text-xs font-extrabold tracking-wider text-zinc-800">{catName}</span>
-                <span className={`text-xs font-extrabold px-2 py-0.5 rounded tnum ${catTotal > 0 ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-400"}`}>
+                <span className="text-xs font-bold tracking-wider text-zinc-800">{catName}</span>
+                <span className={`text-xs font-bold px-2 py-0.5 rounded tnum ${catTotal > 0 ? "bg-zinc-900 text-white" : "bg-zinc-100 text-zinc-400"}`}>
                   計 {catTotal} 品
                 </span>
               </div>
@@ -256,23 +263,23 @@ export default function BaristaView({
                   {entries.map(([name, data]) => (
                     <div key={name} className="flex items-center justify-between gap-2 bg-zinc-50 px-3 py-2 rounded-md border border-zinc-200/80">
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-zinc-900 truncate">{name}</div>
+                        <div className="text-xs font-semibold text-zinc-900 truncate">{name}</div>
                         {(data.hot > 0 || data.ice > 0) && (
                           <div className="flex gap-1.5 mt-1">
                             {data.hot > 0 && (
-                              <span className="text-[10px] font-extrabold px-1.5 py-0.2 bg-amber-100 text-amber-800 rounded tnum">
+                              <span className="text-[10px] font-bold px-1.5 py-0.2 bg-amber-100 text-amber-800 rounded tnum">
                                 HOT {data.hot}
                               </span>
                             )}
                             {data.ice > 0 && (
-                              <span className="text-[10px] font-extrabold px-1.5 py-0.2 bg-sky-100 text-sky-800 rounded tnum">
+                              <span className="text-[10px] font-bold px-1.5 py-0.2 bg-sky-100 text-sky-800 rounded tnum">
                                 ICE {data.ice}
                               </span>
                             )}
                           </div>
                         )}
                       </div>
-                      <span className={`text-base font-extrabold px-2.5 py-0.5 rounded tnum shrink-0 ${data.total >= 2 ? "bg-amber-600 text-white" : "bg-white border border-zinc-300 text-zinc-900"}`}>
+                      <span className={`text-base font-bold px-2.5 py-0.5 rounded tnum shrink-0 ${data.total >= 2 ? "bg-amber-600 text-white" : "bg-white border border-zinc-300 text-zinc-900"}`}>
                         ×{data.total}
                       </span>
                     </div>
@@ -296,31 +303,38 @@ export default function BaristaView({
             const urgency = order.createdAt ? elapsedUrgency(elapsedSec) : "normal";
             const u = urgencyStyles[urgency];
             const preparedCount = order.items.filter((it) => it.prepared || it.served).length;
+            const remainingToMake = order.items.length - preparedCount;
+            const allChecked = remainingToMake === 0;
 
             return (
-              <div key={order.id} className={`bg-white p-4 rounded-lg border flex flex-col justify-between ${u.border}`}>
+              <div
+                key={order.id}
+                className={`bg-white p-4 rounded-lg border flex flex-col justify-between transition-all ${
+                  allChecked ? "border-emerald-600 ring-2 ring-emerald-600/15" : u.border
+                }`}
+              >
                 <div>
                   <div className="flex justify-between items-start mb-3 pb-2.5 border-b border-zinc-100">
                     <div>
                       {order.createdAt && (
-                        <span className={`text-[11px] font-bold px-2 py-0.5 rounded tnum ${u.badge}`}>
+                        <span className={`text-[11px] font-semibold px-2 py-0.5 rounded tnum ${u.badge}`}>
                           {formatElapsed(elapsedSec)}経過
                         </span>
                       )}
-                      <div className="text-[11px] font-bold text-zinc-400 mt-1.5 tnum">
-                        作り完了 {preparedCount} / {order.items.length}
+                      <div className="text-[11px] font-semibold text-zinc-400 mt-1.5 tnum">
+                        チェック済 {preparedCount} / {order.items.length}
                       </div>
                     </div>
 
                     <div className="text-right">
-                      <div className="text-[9px] font-extrabold uppercase tracking-widest text-zinc-400">TICKET</div>
-                      <div className="text-2xl font-extrabold text-zinc-900 tnum leading-none mt-0.5">
+                      <div className="text-[9px] font-bold uppercase tracking-widest text-zinc-400">TICKET</div>
+                      <div className="text-2xl font-bold text-zinc-900 tnum leading-none mt-0.5">
                         {order.ticketNumber ? `No.${order.ticketNumber}` : `#${order.orderNumber}`}
                       </div>
                     </div>
                   </div>
 
-                  {/* 商品ごとの「作り完了」ボタン（複数個数は赤/アンバーで大きく強調） */}
+                  {/* 各メニューのチェックリスト（全品チェックで下部ボタンが有効化） */}
                   <div className="space-y-2">
                     {order.items.map((item) => {
                       const isDone = Boolean(item.prepared || item.served);
@@ -330,63 +344,71 @@ export default function BaristaView({
                         <button
                           key={item.id}
                           onClick={() => handleTogglePrepared(order, item.id)}
-                          className={`w-full flex items-center justify-between gap-2 p-2.5 rounded-md border text-left transition-all active:scale-[0.99] ${
+                          className={`w-full flex items-center justify-between gap-2.5 p-2.5 rounded-md border text-left transition-all active:scale-[0.99] ${
                             isDone
-                              ? "bg-zinc-50 border-zinc-200 opacity-60"
+                              ? "bg-zinc-50 border-zinc-200 text-zinc-400"
                               : isMulti
-                              ? "bg-amber-50/60 border-amber-400"
+                              ? "bg-amber-50/70 border-amber-500"
                               : "bg-white border-zinc-300 hover:border-zinc-900"
                           }`}
                         >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1.5 mb-0.5">
-                              <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-500">
-                                {item.category}
-                              </span>
-                              {item.temperature && (
-                                <span className={`text-[9px] px-1.5 py-0.2 rounded font-extrabold ${item.temperature === "Hot" ? "bg-amber-100 text-amber-800" : "bg-sky-100 text-sky-800"}`}>
-                                  {item.temperature === "Hot" ? "HOT" : "ICE"}
-                                </span>
-                              )}
-                            </div>
-                            <div className={`text-sm font-bold leading-snug ${isDone ? "text-zinc-400 line-through" : "text-zinc-900"}`}>
-                              {item.name}
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2 shrink-0">
-                            {/* 複数個数のとき分かりやすく強調 */}
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            {/* チェックボックス表示 */}
                             <span
-                              className={`font-extrabold tnum rounded px-2 py-1 ${
-                                isMulti && !isDone
-                                  ? "bg-red-600 text-white text-base ring-2 ring-red-200"
-                                  : "text-zinc-700 text-sm bg-zinc-100"
-                              }`}
-                            >
-                              ×{item.quantity}
-                            </span>
-
-                            <span
-                              className={`text-xs font-extrabold px-2.5 py-1.5 rounded ${
+                              className={`w-5 h-5 rounded flex items-center justify-center shrink-0 border transition-colors ${
                                 isDone
-                                  ? "bg-zinc-200 text-zinc-600"
-                                  : "bg-zinc-900 text-white"
+                                  ? "bg-zinc-900 border-zinc-900 text-white"
+                                  : "bg-white border-zinc-400 text-transparent"
                               }`}
                             >
-                              {isDone ? "作り完了済" : "作り完了"}
+                              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" className="w-3.5 h-3.5">
+                                <path d="M3.5 8.5L6.5 11.5L12.5 4.5" />
+                              </svg>
                             </span>
+
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-1.5 mb-0.5">
+                                <span className="text-[9px] font-semibold px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-500">
+                                  {item.category}
+                                </span>
+                                {item.temperature && (
+                                  <span className={`text-[9px] px-1.5 py-0.2 rounded font-bold ${item.temperature === "Hot" ? "bg-amber-100 text-amber-800" : "bg-sky-100 text-sky-800"}`}>
+                                    {item.temperature === "Hot" ? "HOT" : "ICE"}
+                                  </span>
+                                )}
+                              </div>
+                              <div className={`text-sm font-semibold leading-snug ${isDone ? "line-through text-zinc-400" : "text-zinc-900"}`}>
+                                {item.name}
+                              </div>
+                            </div>
                           </div>
+
+                          <span
+                            className={`font-bold tnum rounded px-2 py-0.5 shrink-0 ${
+                              isMulti && !isDone
+                                ? "bg-red-600 text-white text-sm"
+                                : "text-zinc-700 text-xs bg-zinc-100"
+                            }`}
+                          >
+                            ×{item.quantity}
+                          </span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
 
+                {/* すべてのメニューにチェックが入るまで押せない製造完了ボタン */}
                 <button
-                  onClick={() => handleMarkAllPrepared(order)}
-                  className="w-full mt-4 py-2.5 bg-zinc-100 hover:bg-zinc-900 hover:text-white text-zinc-800 text-xs font-extrabold tracking-wider rounded-md border border-zinc-300 transition-colors"
+                  onClick={() => handleConfirmOrderPrepared(order)}
+                  disabled={!allChecked}
+                  className={`w-full mt-4 py-3 text-xs font-bold tracking-wider rounded-md transition-all ${
+                    allChecked
+                      ? "bg-zinc-900 hover:bg-zinc-800 text-white shadow-sm active:scale-[0.99]"
+                      : "bg-zinc-100 text-zinc-400 border border-zinc-200 cursor-not-allowed"
+                  }`}
                 >
-                  この注文をすべて作り完了にする
+                  {allChecked ? "製造完了（リストから消す）" : `あと ${remainingToMake} 品チェックすると完了できます`}
                 </button>
               </div>
             );

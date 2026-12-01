@@ -241,104 +241,123 @@ export default function App() {
           </div>
         </header>
 
-        {/* 3本線ドロワーメニュー */}
-        {drawerOpen && (
-          <div className="fixed inset-0 z-50 flex">
-            <div className="fixed inset-0 bg-zinc-950/40 backdrop-blur-[1px]" onClick={() => setDrawerOpen(false)} />
-            <aside className="relative w-72 max-w-[82vw] bg-white h-[100dvh] overflow-y-auto shadow-2xl border-r border-zinc-200 flex flex-col justify-between z-10">
-              <div>
-                <div className="px-5 py-4 border-b border-zinc-200 flex items-center justify-between sticky top-0 bg-white z-10">
-                  <div className="flex items-center gap-3">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src="/logo.png"
-                      alt="Cooffambers"
-                      className="w-8 h-8 rounded-full object-cover ring-1 ring-zinc-200 bg-white shrink-0"
-                      onError={(e) => {
-                        e.currentTarget.style.display = "none";
+        {/* 3本線ドロワーメニュー（スライド＆フェードアニメーション対応） */}
+        <div
+          aria-hidden={!drawerOpen}
+          className={`fixed inset-0 z-50 flex transition-visibility duration-300 ${
+            drawerOpen ? "visible pointer-events-auto" : "invisible pointer-events-none"
+          }`}
+        >
+          {/* 背景オーバーレイ（フェードイン・アウト） */}
+          <div
+            onClick={() => setDrawerOpen(false)}
+            className={`fixed inset-0 bg-zinc-950/40 backdrop-blur-[1px] transition-opacity duration-300 ease-out ${
+              drawerOpen ? "opacity-100" : "opacity-0"
+            }`}
+          />
+
+          {/* ドロワー本体（左から滑らかにスライド） */}
+          <aside
+            className={`relative w-72 max-w-[82vw] bg-white h-[100dvh] overflow-y-auto shadow-2xl border-r border-zinc-200 flex flex-col justify-between z-10 transform transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              drawerOpen ? "translate-x-0" : "-translate-x-full"
+            }`}
+          >
+            <div>
+              <div className="px-5 py-4 border-b border-zinc-200 flex items-center justify-between sticky top-0 bg-white z-10">
+                <div className="flex items-center gap-3">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src="/logo.png"
+                    alt="Cooffambers"
+                    className="w-8 h-8 rounded-full object-cover ring-1 ring-zinc-200 bg-white shrink-0"
+                    onError={(e) => {
+                      e.currentTarget.style.display = "none";
+                    }}
+                  />
+                  <div className="leading-none">
+                    <div className="text-sm font-extrabold tracking-tight text-zinc-900">Cooffambers</div>
+                    <div className="text-[9px] font-bold uppercase tracking-[0.28em] text-zinc-400 mt-1">Point of Sale</div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setDrawerOpen(false)}
+                  aria-label="メニューを閉じる"
+                  className="w-8 h-8 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 active:scale-95 transition-all"
+                >
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="w-5 h-5">
+                    <path d="M18 6L6 18M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
+
+              <nav className="p-2.5 space-y-1">
+                {NAV_ITEMS.map(({ mode: m, label, sub }, idx) => {
+                  const isActive = mode === m;
+                  const badgeCount = m === "barista" ? unmadeCount : m === "serve" ? unservedCount : 0;
+                  return (
+                    <button
+                      key={m}
+                      onClick={() => {
+                        setMode(m);
+                        setDrawerOpen(false);
                       }}
-                    />
-                    <div className="leading-none">
-                      <div className="text-sm font-extrabold tracking-tight text-zinc-900">Cooffambers</div>
-                      <div className="text-[9px] font-bold uppercase tracking-[0.28em] text-zinc-400 mt-1">Point of Sale</div>
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => setDrawerOpen(false)}
-                    className="w-8 h-8 flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100"
-                  >
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="w-5 h-5">
-                      <path d="M18 6L6 18M6 6l12 12" />
-                    </svg>
-                  </button>
-                </div>
-
-                <nav className="p-2.5 space-y-1">
-                  {NAV_ITEMS.map(({ mode: m, label, sub }) => {
-                    const isActive = mode === m;
-                    const badgeCount = m === "barista" ? unmadeCount : m === "serve" ? unservedCount : 0;
-                    return (
-                      <button
-                        key={m}
-                        onClick={() => {
-                          setMode(m);
-                          setDrawerOpen(false);
-                        }}
-                        className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-left transition-colors ${
-                          isActive ? "bg-zinc-900 text-white" : "text-zinc-700 hover:bg-zinc-100"
-                        }`}
-                      >
-                        <div>
-                          <div className="text-sm font-bold leading-tight">{label}</div>
-                          <div className="text-[9px] font-bold tracking-[0.18em] text-zinc-400 mt-0.5">{sub}</div>
-                        </div>
-                        {badgeCount > 0 && (
-                          <span
-                            className={`min-w-[22px] h-[22px] px-1.5 rounded-full text-xs font-bold flex items-center justify-center tnum ${
-                              isActive ? "bg-amber-500 text-zinc-950" : "bg-zinc-900 text-white"
-                            }`}
-                          >
-                            {badgeCount}
-                          </span>
-                        )}
-                      </button>
-                    );
-                  })}
-                </nav>
-              </div>
-
-              <div className="p-4 border-t border-zinc-200 bg-zinc-50 space-y-3 shrink-0">
-                {stores.length > 1 && (
-                  <div>
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1">操作中の店舗</div>
-                    <select
-                      value={storeId}
-                      onChange={(e) => changeStore(e.target.value)}
-                      className="w-full border border-zinc-300 rounded-md px-2.5 py-2 text-xs font-bold bg-white text-zinc-900"
+                      style={{ transitionDelay: drawerOpen ? `${idx * 35}ms` : "0ms" }}
+                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-lg text-left transition-all duration-300 ease-out active:scale-[0.98] ${
+                        drawerOpen ? "opacity-100 translate-x-0" : "opacity-0 -translate-x-3"
+                      } ${
+                        isActive ? "bg-zinc-900 text-white" : "text-zinc-700 hover:bg-zinc-100"
+                      }`}
                     >
-                      {stores.map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-                <div className="flex items-center justify-between text-xs text-zinc-500">
-                  <span>新着通知音</span>
-                  <button
-                    onClick={toggleSound}
-                    className={`px-2.5 py-1 rounded font-bold text-[11px] border ${
-                      soundOn ? "bg-zinc-900 text-white border-zinc-900" : "bg-white text-zinc-500 border-zinc-300"
-                    }`}
+                      <div>
+                        <div className="text-sm font-bold leading-tight">{label}</div>
+                        <div className="text-[9px] font-bold tracking-[0.18em] text-zinc-400 mt-0.5">{sub}</div>
+                      </div>
+                      {badgeCount > 0 && (
+                        <span
+                          className={`min-w-[22px] h-[22px] px-1.5 rounded-full text-xs font-bold flex items-center justify-center tnum ${
+                            isActive ? "bg-amber-500 text-zinc-950" : "bg-zinc-900 text-white"
+                          }`}
+                        >
+                          {badgeCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+            </div>
+
+            <div className="p-4 border-t border-zinc-200 bg-zinc-50 space-y-3 shrink-0">
+              {stores.length > 1 && (
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1">操作中の店舗</div>
+                  <select
+                    value={storeId}
+                    onChange={(e) => changeStore(e.target.value)}
+                    className="w-full border border-zinc-300 rounded-md px-2.5 py-2 text-xs font-bold bg-white text-zinc-900"
                   >
-                    {soundOn ? "ON" : "OFF"}
-                  </button>
+                    {stores.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
                 </div>
+              )}
+              <div className="flex items-center justify-between text-xs text-zinc-500">
+                <span>新着通知音</span>
+                <button
+                  onClick={toggleSound}
+                  className={`px-2.5 py-1 rounded font-bold text-[11px] border transition-colors ${
+                    soundOn ? "bg-zinc-900 text-white border-zinc-900" : "bg-white text-zinc-500 border-zinc-300"
+                  }`}
+                >
+                  {soundOn ? "ON" : "OFF"}
+                </button>
               </div>
-            </aside>
-          </div>
-        )}
+            </div>
+          </aside>
+        </div>
 
         <main className="flex-1 w-full max-w-7xl mx-auto px-4 py-4 sm:py-5">
           {!authReady && <Loading />}
