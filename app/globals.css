@@ -1,73 +1,85 @@
 @import "tailwindcss";
 
 :root {
-  --background: #f3efe7;
-  --foreground: #2b2722;
+  --background: #f5f4f0;
+  --foreground: #292524;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-sans-en), var(--font-sans-jp), -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: var(--font-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
-/* くすみ系（ダスティ）パレット — 強い原色を避け、視覚的ストレスを抑えた差し色に上書き */
+/* 長時間見ても疲れにくい、低コントラスト・ウォームトーンパレット */
 @theme {
-  /* danger / HOT などに使う赤 → ダスティ・ローズ */
-  --color-red-50: #f7efed;
-  --color-red-100: #efdcd7;
-  --color-red-200: #e0c2bb;
-  --color-red-300: #cda49b;
-  --color-red-400: #bb877c;
-  --color-red-500: #a86f63;
-  --color-red-600: #8d5b51;
-  --color-red-700: #714a42;
+  --color-white: #fcfbf9;
+  --color-zinc-50: #f7f6f2;
+  --color-zinc-100: #efede8;
+  --color-zinc-200: #e2dfd7;
+  --color-zinc-300: #ccc8be;
+  --color-zinc-400: #969086;
+  --color-zinc-500: #6e685f;
+  --color-zinc-600: #524d46;
+  --color-zinc-700: #3f3b35;
+  --color-zinc-800: #2e2a25;
+  --color-zinc-900: #23201c;
+  --color-zinc-950: #171512;
 
-  /* success / 提供済 などに使う緑 → ダスティ・セージ */
-  --color-emerald-50: #eef2ee;
-  --color-emerald-100: #dde7df;
-  --color-emerald-200: #c4d4c8;
-  --color-emerald-300: #a3bdab;
-  --color-emerald-400: #82a18d;
-  --color-emerald-500: #688a74;
-  --color-emerald-600: #54725f;
-  --color-emerald-700: #455d4d;
+  /* 差し色も目の刺激を抑えた落ち着いたトーンへ調整 */
+  --color-amber-50: #fbf6ec;
+  --color-amber-100: #f4e6cc;
+  --color-amber-200: #e7ce9f;
+  --color-amber-500: #c28738;
+  --color-amber-600: #a66f28;
+  --color-amber-700: #87581e;
+  --color-amber-800: #6b4518;
 
-  /* warning / 未対応 などに使う琥珀 → ダスティ・オーカー */
-  --color-amber-50: #f6f1e6;
-  --color-amber-100: #ece0c9;
-  --color-amber-200: #ddc9a1;
-  --color-amber-300: #ccae76;
-  --color-amber-400: #bd9852;
-  --color-amber-500: #a8823f;
-  --color-amber-600: #8a6a34;
-  --color-amber-700: #6e552b;
+  --color-emerald-50: #eff6f2;
+  --color-emerald-600: #3d7a5d;
+  --color-emerald-700: #2f6149;
 
-  /* ICE などに使う青 → ダスティ・スレートブルー */
-  --color-blue-50: #eef1f5;
-  --color-blue-100: #dce3ec;
-  --color-blue-200: #c2cddd;
-  --color-blue-300: #a2b1c9;
-  --color-blue-400: #8295b3;
-  --color-blue-500: #6b7e9d;
-  --color-blue-600: #586987;
-  --color-blue-700: #46546c;
+  --color-sky-50: #eff4f8;
+  --color-sky-100: #dce7f0;
+  --color-sky-600: #467396;
+  --color-sky-800: #31536e;
+
+  --color-red-50: #faf0ef;
+  --color-red-100: #f2dad7;
+  --color-red-600: #b84a3e;
+  --color-red-700: #96392f;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: var(--font-geist-sans), -apple-system, "Hiragino Kaku Gothic ProN", "Noto Sans JP", sans-serif;
+  font-family: var(--font-sans-en), var(--font-sans-jp), -apple-system, BlinkMacSystemFont, sans-serif;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "palt";
 }
 
-/* 数字を等幅・桁揃えに */
 .tnum {
+  font-family: var(--font-mono), var(--font-sans-en), sans-serif;
   font-variant-numeric: tabular-nums;
 }
 
-/* トーストの出現アニメーション */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #ccc8be;
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #969086;
+}
+
 @keyframes toastIn {
   from {
     opacity: 0;
