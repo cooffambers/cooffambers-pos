@@ -399,7 +399,7 @@ export default function DashboardView({
                         )}
                       </td>
                       <td className={`px-3 py-3 text-right font-mono font-semibold tnum align-top ${isCancelled ? "text-stone-400 line-through" : "text-stone-800"}`}>
-                        ¥{order.totalPrice.toLocaleString()}
+                        ¥{(order.totalPrice ?? 0).toLocaleString()}
                       </td>
                       <td className="px-5 py-3 text-center align-top">
                         {!isCancelled &&
