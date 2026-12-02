@@ -1,12 +1,21 @@
 "use client";
 
 import { useState, useRef } from "react";
+import { doc, setDoc } from "firebase/firestore";
+import { db } from "../lib/firebase";
 import { MenuItem, CatDef } from "../lib/types";
 import { parseToNumber } from "../lib/utils";
 import { mutateMenu } from "../lib/menu";
 import { useToast } from "../lib/toast";
 import { InfoTip } from "../lib/info";
 import { StoreDef, MAIN_STORE_ID, mutateStores } from "../lib/stores";
+
+function resolvePrice(price: number, hotPrice?: number, icePrice?: number): number {
+  if (price > 0) return price;
+  if (hotPrice != null && hotPrice > 0) return hotPrice;
+  if (icePrice != null && icePrice > 0) return icePrice;
+  return price;
+}
 
 // 日本語IME対応: 変換中のEnterでフォームが送信されないようにする
 function useJapaneseInput(setValue: (v: string) => void) {
@@ -40,7 +49,6 @@ const PriceInput = ({ label, placeholder, value, onChange, color }: {
   </div>
 );
 
-// 在庫数の入力（空欄 = 在庫管理しない）。PriceInput と違い ¥ プレフィックスなし
 const StockInput = ({ value, onChange }: { value: string; onChange: (v: string) => void }) => (
   <div className="flex items-center gap-1">
     <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full shrink-0 bg-amber-100 text-amber-700">在庫</span>
@@ -61,10 +69,6 @@ const Chevron = ({ up = false }: { up?: boolean }) => (
   </svg>
 );
 
-// ==========================================
-// メニュー設定（SettingsView）
-// カテゴリ管理／メニューのインライン編集・並び替えに対応
-// ==========================================
 export default function SettingsView({
   menuKey,
   stores,
@@ -75,7 +79,7 @@ export default function SettingsView({
   useTicket,
   showAvgTime,
 }: {
-  menuKey: string; // menus のドキュメントID（営業日＋店舗。lib/stores.ts）
+  menuKey: string;
   stores: StoreDef[];
   storeId: string;
   onChangeStore: (id: string) => void;
@@ -84,10 +88,9 @@ export default function SettingsView({
   useTicket: boolean;
   showAvgTime: boolean;
 }) {
-  const { showError } = useToast();
+  const { showError, showToast } = useToast();
   const [isSaving, setIsSaving] = useState(false);
 
-  // メニュー追加フォーム
   const [newItemName, setNewItemName] = useState("");
   const [newItemPrice, setNewItemPrice] = useState("");
   const [newItemCategory, setNewItemCategory] = useState("");
@@ -95,7 +98,6 @@ export default function SettingsView({
   const [newItemIcePrice, setNewItemIcePrice] = useState("");
   const [newItemStock, setNewItemStock] = useState("");
 
-  // メニュー行のインライン編集
   const [editId, setEditId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editPrice, setEditPrice] = useState("");
@@ -104,14 +106,12 @@ export default function SettingsView({
   const [editStock, setEditStock] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
-  // カテゴリ
   const [newCatName, setNewCatName] = useState("");
   const [newCatTemp, setNewCatTemp] = useState(false);
   const [editCatId, setEditCatId] = useState<string | null>(null);
   const [editCatName, setEditCatName] = useState("");
   const [confirmDelCatId, setConfirmDelCatId] = useState<string | null>(null);
 
-  // 店舗
   const [newStoreName, setNewStoreName] = useState("");
   const [editStoreId, setEditStoreId] = useState<string | null>(null);
   const [editStoreName, setEditStoreName] = useState("");
@@ -138,17 +138,20 @@ export default function SettingsView({
     }
   };
 
+
+
   // ---- メニュー ----
   const handleAddItem = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newItemName.trim() || !itemCat) return;
     const hotPrice = newItemHotPrice ? parseToNumber(newItemHotPrice) : undefined;
     const icePrice = newItemIcePrice ? parseToNumber(newItemIcePrice) : undefined;
-    const price = parseToNumber(newItemPrice);
-    if (!hotPrice && !icePrice && price <= 0) {
+    const rawPrice = parseToNumber(newItemPrice);
+    if (!hotPrice && !icePrice && rawPrice <= 0) {
       showError("通常価格、またはHOT/ICEいずれかの価格を入力してください。");
       return;
     }
+    const price = resolvePrice(rawPrice, hotPrice, icePrice);
     const stock = newItemStock.trim() ? parseToNumber(newItemStock) : undefined;
     run(() =>
       mutateMenu(menuKey, {
@@ -166,14 +169,14 @@ export default function SettingsView({
   const startEdit = (item: MenuItem) => {
     setEditId(item.id);
     setEditName(item.name);
-    setEditPrice(String(item.price));
+    setEditPrice(item.hotPrice != null || item.icePrice != null ? "" : String(item.price));
     setEditHotPrice(item.hotPrice != null ? String(item.hotPrice) : "");
     setEditIcePrice(item.icePrice != null ? String(item.icePrice) : "");
     setEditStock(item.stock != null ? String(item.stock) : "");
     setConfirmDeleteId(null);
   };
   const saveEdit = (id: string) => {
-    const price = parseToNumber(editPrice);
+    const rawPrice = parseToNumber(editPrice);
     const hotPrice = editHotPrice ? parseToNumber(editHotPrice) : undefined;
     const icePrice = editIcePrice ? parseToNumber(editIcePrice) : undefined;
     const stock = editStock.trim() ? parseToNumber(editStock) : undefined;
@@ -181,10 +184,11 @@ export default function SettingsView({
       showError("商品名を入力してください。");
       return;
     }
-    if (!hotPrice && !icePrice && price <= 0) {
+    if (!hotPrice && !icePrice && rawPrice <= 0) {
       showError("通常価格、またはHOT/ICEいずれかの価格を入力してください。");
       return;
     }
+    const price = resolvePrice(rawPrice, hotPrice, icePrice);
     run(() => mutateMenu(menuKey, { type: "editItem", id, name: editName.trim(), price, hotPrice, icePrice, stock }));
     setEditId(null);
   };
@@ -232,6 +236,8 @@ export default function SettingsView({
 
   return (
     <div className="max-w-3xl mx-auto space-y-5">
+      
+
       {/* 店舗設定 */}
       <div className="bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-6">
         <h2 className="text-sm font-semibold text-stone-800 mb-1 flex items-center gap-1.5">
