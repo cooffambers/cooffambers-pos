@@ -138,7 +138,34 @@ export default function SettingsView({
     }
   };
 
-
+  // 一括復元用
+  const restoreOriginalMenu = () =>
+    run(async () => {
+      await setDoc(
+        doc(db, "menus", menuKey),
+        {
+          categories: [
+            { id: "drink", name: "ドリンク", hasTemp: true },
+            { id: "food", name: "フード", hasTemp: false },
+            { id: "other", name: "その他", hasTemp: false },
+          ],
+          items: [
+            { id: "1", name: "Cooffambersセット", price: 850, category: "ドリンク", soldOut: false },
+            { id: "2", name: "本日のコーヒー Colombia Terra Verde", price: 500, hotPrice: 500, category: "ドリンク", soldOut: false },
+            { id: "3", name: "3種飲み比べセット", price: 500, hotPrice: 500, category: "ドリンク", soldOut: true },
+            { id: "4", name: "スペシャル Ethiopia Sidama Gatta Wassa", price: 700, hotPrice: 700, category: "ドリンク", soldOut: false },
+            { id: "5", name: "金木犀カフェオレ", price: 700, icePrice: 700, category: "ドリンク", soldOut: true },
+            { id: "6", name: "クランベリーコーヒーソーダ", price: 650, icePrice: 650, category: "ドリンク", soldOut: false },
+            { id: "7", name: "無花果コーヒー", price: 600, hotPrice: 600, category: "ドリンク", soldOut: false },
+            { id: "8", name: "ピスタチオカフェオレ", price: 700, icePrice: 700, category: "ドリンク", soldOut: false },
+            { id: "9", name: "カフェオレ(オーツミルク)", price: 650, icePrice: 650, category: "ドリンク", soldOut: false },
+            { id: "10", name: "コーヒートニック", price: 600, icePrice: 600, category: "ドリンク", soldOut: false },
+          ],
+        },
+        { merge: true }
+      );
+      showToast("元のメニュー・価格を一括復元しました");
+    });
 
   // ---- メニュー ----
   const handleAddItem = (e: React.FormEvent) => {
@@ -236,7 +263,13 @@ export default function SettingsView({
 
   return (
     <div className="max-w-3xl mx-auto space-y-5">
-      
+      <button
+        onClick={restoreOriginalMenu}
+        disabled={isSaving}
+        className="w-full py-3.5 bg-amber-600 text-white font-bold rounded-xl shadow hover:bg-amber-700 transition-colors disabled:opacity-50"
+      >
+        元のメニュー・価格を一括復元する（押すとこの店舗のメニューが元に戻ります）
+      </button>
 
       {/* 店舗設定 */}
       <div className="bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-6">
