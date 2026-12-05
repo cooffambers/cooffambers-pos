@@ -35,7 +35,9 @@ export default function ServeView({
       const aReady = a.items.every((it) => it.prepared || it.served) ? 0 : 1;
       const bReady = b.items.every((it) => it.prepared || it.served) ? 0 : 1;
       if (aReady !== bReady) return aReady - bReady;
-      return (a.createdAt?.seconds ?? 0) - (b.createdAt?.seconds ?? 0);
+      const aSec = (a.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+      const bSec = (b.createdAt as { seconds?: number } | undefined)?.seconds ?? 0;
+      return aSec - bSec;
     });
   }, [pendingOrders]);
 

@@ -63,7 +63,7 @@ export interface Order {
   store?: string;
   ticketNumber?: string | null;
   handedAtRegister?: boolean;
-  createdAt?: unknown;
-  completedAt?: unknown;
-  cancelledAt?: unknown;
+  createdAt?: { seconds: number; nanoseconds?: number; toMillis?: () => number } | null;
+  completedAt?: { seconds: number; nanoseconds?: number; toMillis?: () => number } | null;
+  cancelledAt?: { seconds: number; nanoseconds?: number; toMillis?: () => number } | null;
 }
