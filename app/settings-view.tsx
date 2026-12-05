@@ -1,8 +1,6 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { doc, setDoc } from "firebase/firestore";
-import { db } from "../lib/firebase";
 import { MenuItem, CatDef } from "../lib/types";
 import { parseToNumber } from "../lib/utils";
 import { mutateMenu } from "../lib/menu";
@@ -17,7 +15,6 @@ function resolvePrice(price: number, hotPrice?: number, icePrice?: number): numb
   return price;
 }
 
-// 日本語IME対応: 変換中のEnterでフォームが送信されないようにする
 function useJapaneseInput(setValue: (v: string) => void) {
   const composing = useRef(false);
   return {
@@ -69,6 +66,109 @@ const Chevron = ({ up = false }: { up?: boolean }) => (
   </svg>
 );
 
+// セット商品設定サブパネル（追加・編集共通）
+function SetConfigPanel({
+  isSet,
+  onToggleSet,
+  cupsPerBean,
+  onChangeCups,
+  selectedBeanIds,
+  onToggleBeanId,
+  candidateItems,
+}: {
+  isSet: boolean;
+  onToggleSet: (v: boolean) => void;
+  cupsPerBean: string;
+  onChangeCups: (v: string) => void;
+  selectedBeanIds: string[];
+  onToggleBeanId: (id: string) => void;
+  candidateItems: MenuItem[];
+}) {
+  return (
+    <div className="bg-white border border-stone-200 rounded-lg p-3 space-y-2.5">
+      <label className="flex items-center justify-between cursor-pointer">
+        <div>
+          <span className="text-xs font-bold text-stone-800">セット商品として設定（飲み比べセット等）</span>
+          <p className="text-[11px] text-stone-400">
+            オンにすると、バリスタ画面で指定した豆の必要杯数に自動合算されます。
+          </p>
+        </div>
+        <input
+          type="checkbox"
+          checked={isSet}
+          onChange={(e) => onToggleSet(e.target.checked)}
+          className="w-4 h-4 accent-[#a8823f] cursor-pointer shrink-0"
+        />
+      </label>
+
+      {isSet && (
+        <div className="pt-2.5 border-t border-stone-100 space-y-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-stone-700">1セットあたりの各豆の消費杯数:</span>
+            <div className="flex items-center gap-1">
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                placeholder="例: 0.5"
+                value={cupsPerBean}
+                onChange={(e) => onChangeCups(e.target.value)}
+                className="w-20 px-2 py-1 border border-stone-300 rounded text-sm font-mono tnum focus:border-[#a8823f] focus:outline-none"
+              />
+              <span className="text-xs text-stone-500">杯 / 1豆</span>
+            </div>
+            <div className="flex gap-1">
+              {["0.5", "1", "0"].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => onChangeCups(preset)}
+                  className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
+                    cupsPerBean === preset
+                      ? "bg-stone-800 text-white border-stone-800"
+                      : "bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100"
+                  }`}
+                >
+                  {preset}杯
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div className="text-xs font-semibold text-stone-700 mb-1.5">
+              合算先の豆（複数選択可・{selectedBeanIds.length}件選択中）:
+            </div>
+            {candidateItems.length === 0 ? (
+              <p className="text-xs text-stone-400">同カテゴリ内にセット以外の単品商品がまだありません。</p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {candidateItems.map((bean) => {
+                  const checked = selectedBeanIds.includes(bean.id);
+                  return (
+                    <button
+                      key={bean.id}
+                      type="button"
+                      onClick={() => onToggleBeanId(bean.id)}
+                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors ${
+                        checked
+                          ? "bg-[#a8823f]/15 border-[#a8823f] text-stone-900 font-semibold"
+                          : "bg-stone-50 border-stone-200 text-stone-600 hover:bg-stone-100"
+                      }`}
+                    >
+                      {checked ? "✓ " : ""}{bean.name}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function SettingsView({
   menuKey,
   stores,
@@ -88,30 +188,40 @@ export default function SettingsView({
   useTicket: boolean;
   showAvgTime: boolean;
 }) {
-  const { showError, showToast } = useToast();
+  const { showError } = useToast();
   const [isSaving, setIsSaving] = useState(false);
 
+  // メニュー追加フォーム
   const [newItemName, setNewItemName] = useState("");
   const [newItemPrice, setNewItemPrice] = useState("");
   const [newItemCategory, setNewItemCategory] = useState("");
   const [newItemHotPrice, setNewItemHotPrice] = useState("");
   const [newItemIcePrice, setNewItemIcePrice] = useState("");
   const [newItemStock, setNewItemStock] = useState("");
+  const [newItemIsSet, setNewItemIsSet] = useState(false);
+  const [newItemSetCups, setNewItemSetCups] = useState("0.5");
+  const [newItemSetBeanIds, setNewItemSetBeanIds] = useState<string[]>([]);
 
+  // メニュー行のインライン編集
   const [editId, setEditId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editPrice, setEditPrice] = useState("");
   const [editHotPrice, setEditHotPrice] = useState("");
   const [editIcePrice, setEditIcePrice] = useState("");
   const [editStock, setEditStock] = useState("");
+  const [editIsSet, setEditIsSet] = useState(false);
+  const [editSetCups, setEditSetCups] = useState("0.5");
+  const [editSetBeanIds, setEditSetBeanIds] = useState<string[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  // カテゴリ
   const [newCatName, setNewCatName] = useState("");
   const [newCatTemp, setNewCatTemp] = useState(false);
   const [editCatId, setEditCatId] = useState<string | null>(null);
   const [editCatName, setEditCatName] = useState("");
   const [confirmDelCatId, setConfirmDelCatId] = useState<string | null>(null);
 
+  // 店舗
   const [newStoreName, setNewStoreName] = useState("");
   const [editStoreId, setEditStoreId] = useState<string | null>(null);
   const [editStoreName, setEditStoreName] = useState("");
@@ -138,35 +248,6 @@ export default function SettingsView({
     }
   };
 
-  // 一括復元用
-  const restoreOriginalMenu = () =>
-    run(async () => {
-      await setDoc(
-        doc(db, "menus", menuKey),
-        {
-          categories: [
-            { id: "drink", name: "ドリンク", hasTemp: true },
-            { id: "food", name: "フード", hasTemp: false },
-            { id: "other", name: "その他", hasTemp: false },
-          ],
-          items: [
-            { id: "1", name: "Cooffambersセット", price: 850, category: "ドリンク", soldOut: false },
-            { id: "2", name: "本日のコーヒー Colombia Terra Verde", price: 500, hotPrice: 500, category: "ドリンク", soldOut: false },
-            { id: "3", name: "3種飲み比べセット", price: 500, hotPrice: 500, category: "ドリンク", soldOut: true },
-            { id: "4", name: "スペシャル Ethiopia Sidama Gatta Wassa", price: 700, hotPrice: 700, category: "ドリンク", soldOut: false },
-            { id: "5", name: "金木犀カフェオレ", price: 700, icePrice: 700, category: "ドリンク", soldOut: true },
-            { id: "6", name: "クランベリーコーヒーソーダ", price: 650, icePrice: 650, category: "ドリンク", soldOut: false },
-            { id: "7", name: "無花果コーヒー", price: 600, hotPrice: 600, category: "ドリンク", soldOut: false },
-            { id: "8", name: "ピスタチオカフェオレ", price: 700, icePrice: 700, category: "ドリンク", soldOut: false },
-            { id: "9", name: "カフェオレ(オーツミルク)", price: 650, icePrice: 650, category: "ドリンク", soldOut: false },
-            { id: "10", name: "コーヒートニック", price: 600, icePrice: 600, category: "ドリンク", soldOut: false },
-          ],
-        },
-        { merge: true }
-      );
-      showToast("元のメニュー・価格を一括復元しました");
-    });
-
   // ---- メニュー ----
   const handleAddItem = (e: React.FormEvent) => {
     e.preventDefault();
@@ -178,12 +259,31 @@ export default function SettingsView({
       showError("通常価格、またはHOT/ICEいずれかの価格を入力してください。");
       return;
     }
+    if (newItemIsSet && newItemSetBeanIds.length === 0) {
+      showError("セット商品の合算先となる豆を1つ以上選択してください。");
+      return;
+    }
     const price = resolvePrice(rawPrice, hotPrice, icePrice);
     const stock = newItemStock.trim() ? parseToNumber(newItemStock) : undefined;
+    const parsedSetCups = Number(newItemSetCups);
     run(() =>
       mutateMenu(menuKey, {
         type: "add",
-        item: { id: Date.now().toString(), name: newItemName.trim(), price, category: itemCat, soldOut: false, hotPrice, icePrice, stock },
+        item: {
+          id: Date.now().toString(),
+          name: newItemName.trim(),
+          price,
+          category: itemCat,
+          soldOut: false,
+          hotPrice,
+          icePrice,
+          stock,
+          ...(newItemIsSet && {
+            isSet: true,
+            setCupsPerBean: Number.isFinite(parsedSetCups) && parsedSetCups >= 0 ? parsedSetCups : 0,
+            setBeanIds: newItemSetBeanIds,
+          }),
+        },
       })
     );
     setNewItemName("");
@@ -191,6 +291,9 @@ export default function SettingsView({
     setNewItemHotPrice("");
     setNewItemIcePrice("");
     setNewItemStock("");
+    setNewItemIsSet(false);
+    setNewItemSetCups("0.5");
+    setNewItemSetBeanIds([]);
   };
 
   const startEdit = (item: MenuItem) => {
@@ -200,8 +303,12 @@ export default function SettingsView({
     setEditHotPrice(item.hotPrice != null ? String(item.hotPrice) : "");
     setEditIcePrice(item.icePrice != null ? String(item.icePrice) : "");
     setEditStock(item.stock != null ? String(item.stock) : "");
+    setEditIsSet(Boolean(item.isSet));
+    setEditSetCups(item.setCupsPerBean != null ? String(item.setCupsPerBean) : "0.5");
+    setEditSetBeanIds(item.setBeanIds ?? []);
     setConfirmDeleteId(null);
   };
+
   const saveEdit = (id: string) => {
     const rawPrice = parseToNumber(editPrice);
     const hotPrice = editHotPrice ? parseToNumber(editHotPrice) : undefined;
@@ -215,8 +322,26 @@ export default function SettingsView({
       showError("通常価格、またはHOT/ICEいずれかの価格を入力してください。");
       return;
     }
+    if (editIsSet && editSetBeanIds.length === 0) {
+      showError("セット商品の合算先となる豆を1つ以上選択してください。");
+      return;
+    }
     const price = resolvePrice(rawPrice, hotPrice, icePrice);
-    run(() => mutateMenu(menuKey, { type: "editItem", id, name: editName.trim(), price, hotPrice, icePrice, stock }));
+    const parsedSetCups = Number(editSetCups);
+    run(() =>
+      mutateMenu(menuKey, {
+        type: "editItem",
+        id,
+        name: editName.trim(),
+        price,
+        hotPrice,
+        icePrice,
+        stock,
+        isSet: editIsSet,
+        setCupsPerBean: editIsSet ? (Number.isFinite(parsedSetCups) && parsedSetCups >= 0 ? parsedSetCups : 0) : undefined,
+        setBeanIds: editIsSet ? editSetBeanIds : undefined,
+      })
+    );
     setEditId(null);
   };
 
@@ -261,16 +386,11 @@ export default function SettingsView({
 
   const currentStoreName = stores.find((st) => st.id === storeId)?.name ?? "メイン";
 
+  // 追加フォームで選択中カテゴリ内の単品商品候補
+  const newFormCandidateBeans = menuItems.filter((m) => m.category === itemCat && !m.isSet);
+
   return (
     <div className="max-w-3xl mx-auto space-y-5">
-      <button
-        onClick={restoreOriginalMenu}
-        disabled={isSaving}
-        className="w-full py-3.5 bg-amber-600 text-white font-bold rounded-xl shadow hover:bg-amber-700 transition-colors disabled:opacity-50"
-      >
-        元のメニュー・価格を一括復元する（押すとこの店舗のメニューが元に戻ります）
-      </button>
-
       {/* 店舗設定 */}
       <div className="bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-6">
         <h2 className="text-sm font-semibold text-stone-800 mb-1 flex items-center gap-1.5">
@@ -341,9 +461,9 @@ export default function SettingsView({
           <div>
             <h2 className="text-sm font-semibold text-stone-800 flex items-center gap-1.5">
               整理番号システム
-              <InfoTip text="オンにすると、レジで注文ごとに整理番号を発行できます。番号は自動で1ずつ増え、手入力でも変更できます。" align="left" />
+              <InfoTip text="オンにすると、レジで注文ごとに整理番号を入力・発行できます。" align="left" />
             </h2>
-            <p className="text-xs text-stone-500 mt-1">注文ごとに整理番号を発行（自動採番）。</p>
+            <p className="text-xs text-stone-500 mt-1">注文ごとに整理番号を発行。</p>
           </div>
           <label className="relative inline-flex items-center cursor-pointer shrink-0">
             <input type="checkbox" checked={useTicket} onChange={(e) => run(() => mutateMenu(menuKey, { type: "toggleTicket", value: e.target.checked }))} className="sr-only peer" disabled={isSaving} />
@@ -355,7 +475,7 @@ export default function SettingsView({
           <div>
             <h2 className="text-sm font-semibold text-stone-800 flex items-center gap-1.5">
               平均提供時間を表示
-              <InfoTip text="オンにすると、レジ画面の上部に「本日の平均提供時間（受注から提供までの平均）」が表示されます。" align="left" />
+              <InfoTip text="オンにすると、レジ画面の上部に「直近30分の平均提供時間」が表示されます。" align="left" />
             </h2>
             <p className="text-xs text-stone-500 mt-1">本日の受注〜提供の平均をレジに表示。</p>
           </div>
@@ -370,13 +490,13 @@ export default function SettingsView({
       <div className="bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-6">
         <h2 className="text-sm font-semibold text-stone-800 mb-4 flex items-center gap-1.5">
           カテゴリ設定
-          <InfoTip text="商品のカテゴリを追加・改名・並び替え・削除できます。「HOT/ICE」をオンにしたカテゴリの商品は、レジで温度を選べます。カテゴリを削除すると、その商品は先頭のカテゴリへ移動します。" align="left" />
+          <InfoTip text="商品のカテゴリを追加・改名・並び替え・削除できます。バリスタ画面もこのカテゴリごとのタブで切り替わります。" align="left" />
         </h2>
 
         <form onSubmit={handleAddCategory} className="flex flex-col sm:flex-row gap-2.5 mb-5 bg-stone-50 p-3.5 rounded-lg border border-stone-200">
           <input
             type="text"
-            placeholder="新しいカテゴリ名"
+            placeholder="新しいカテゴリ名（例：ドリップ、アレンジ）"
             value={newCatName}
             {...newCatNameInput}
             className="flex-1 px-2.5 py-2 border border-stone-300 rounded-md focus:border-[#a8823f] focus:outline-none text-sm"
@@ -433,26 +553,48 @@ export default function SettingsView({
       <div className="bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-6">
         <h2 className="text-sm font-semibold text-stone-800 mb-4 flex items-center gap-1.5">
           メニュー設定
-          <InfoTip text="商品を追加・編集・並び替え・削除できます。各商品は「販売中 / 在庫なし」も切り替えられます。「在庫」に数を入れると注文のたびに自動で減り、0になるとレジで注文できなくなります（空欄なら在庫管理なし）。メニューは営業日・店舗ごとに保存されます。" align="left" />
+          <InfoTip text="商品を追加・編集・並び替え・削除できます。飲み比べセットなどの「セット商品」は、対象となる豆と1豆あたりの消費杯数（0.5杯など）を設定できます。" align="left" />
         </h2>
-        <form onSubmit={handleAddItem} className="flex flex-col gap-2.5 mb-6 bg-stone-50 p-3.5 rounded-lg border border-stone-200">
+        <form onSubmit={handleAddItem} className="flex flex-col gap-3 mb-6 bg-stone-50 p-3.5 rounded-lg border border-stone-200">
           <div className="flex flex-col sm:flex-row gap-2.5">
-            <select value={itemCat} onChange={(e) => setNewItemCategory(e.target.value)} className="w-full sm:w-1/3 px-2.5 py-2 border border-stone-300 rounded-md focus:border-[#a8823f] focus:outline-none text-sm bg-white font-medium">
+            <select
+              value={itemCat}
+              onChange={(e) => {
+                setNewItemCategory(e.target.value);
+                setNewItemSetBeanIds([]);
+              }}
+              className="w-full sm:w-1/3 px-2.5 py-2 border border-stone-300 rounded-md focus:border-[#a8823f] focus:outline-none text-sm bg-white font-medium"
+            >
               {categories.map((c) => (
                 <option key={c.id} value={c.name}>{c.name}</option>
               ))}
             </select>
-            <input type="text" placeholder="商品名" value={newItemName} {...newItemNameInput} className="flex-1 px-2.5 py-2 border border-stone-300 rounded-md focus:border-[#a8823f] focus:outline-none text-sm" />
+            <input type="text" placeholder="商品名" value={newItemName} {...newItemNameInput} className="flex-1 px-2.5 py-2 border border-stone-300 rounded-md focus:border-[#a8823f] focus:outline-none text-sm bg-white" />
             <button type="submit" disabled={isSaving || !newItemName.trim() || (!newItemPrice.trim() && !newItemHotPrice.trim() && !newItemIcePrice.trim())} className="bg-stone-900 hover:bg-stone-800 text-white font-medium px-5 py-2 rounded-lg text-sm whitespace-nowrap shrink-0 transition-colors disabled:bg-stone-200 disabled:text-stone-400">
               追加
             </button>
           </div>
+
           <div className="flex flex-wrap gap-2.5 items-center px-0.5">
             <PriceInput label="通常" placeholder="HOT/ICE なし" value={newItemPrice} onChange={setNewItemPrice} />
             <PriceInput label="HOT" placeholder="HOT価格" value={newItemHotPrice} onChange={setNewItemHotPrice} color="red" />
             <PriceInput label="ICE" placeholder="ICE価格" value={newItemIcePrice} onChange={setNewItemIcePrice} color="blue" />
             <StockInput value={newItemStock} onChange={setNewItemStock} />
           </div>
+
+          <SetConfigPanel
+            isSet={newItemIsSet}
+            onToggleSet={setNewItemIsSet}
+            cupsPerBean={newItemSetCups}
+            onChangeCups={setNewItemSetCups}
+            selectedBeanIds={newItemSetBeanIds}
+            onToggleBeanId={(beanId) =>
+              setNewItemSetBeanIds((prev) =>
+                prev.includes(beanId) ? prev.filter((id) => id !== beanId) : [...prev, beanId]
+              )
+            }
+            candidateItems={newFormCandidateBeans}
+          />
         </form>
 
         <div className="space-y-3">
@@ -461,67 +603,101 @@ export default function SettingsView({
             <p className="text-sm text-stone-400 py-6 text-center border border-dashed border-stone-200 rounded-lg">メニューが登録されていません。</p>
           ) : (
             <div className="grid grid-cols-1 gap-1.5">
-              {menuItems.map((item, idx) => (
-                <div key={item.id} className={`flex justify-between items-center px-3 py-2.5 border rounded-lg gap-2 ${item.soldOut ? "border-red-200 bg-red-50/50" : "border-stone-200 bg-white"}`}>
-                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                    <div className="flex flex-col shrink-0">
-                      <button onClick={() => run(() => mutateMenu(menuKey, { type: "moveItem", id: item.id, dir: -1 }))} disabled={isSaving || idx === 0} className="text-stone-400 hover:text-stone-700 disabled:opacity-20 disabled:hover:text-stone-400 h-3 flex items-center"><Chevron up /></button>
-                      <button onClick={() => run(() => mutateMenu(menuKey, { type: "moveItem", id: item.id, dir: 1 }))} disabled={isSaving || idx === menuItems.length - 1} className="text-stone-400 hover:text-stone-700 disabled:opacity-20 disabled:hover:text-stone-400 h-3 flex items-center"><Chevron /></button>
-                    </div>
-                    <span className="text-[10px] uppercase tracking-wider bg-stone-100 px-2 py-0.5 rounded text-stone-500 font-semibold shrink-0">{item.category}</span>
-                    {editId === item.id ? (
-                      <div className="flex flex-col gap-1.5 min-w-0 flex-1">
-                        <input value={editName} {...editNameInput} className="min-w-0 px-2 py-1 border border-stone-300 rounded text-sm focus:border-[#a8823f] focus:outline-none" />
-                        <div className="flex flex-wrap gap-2 items-center">
-                          <PriceInput label="通常" placeholder="HOT/ICEなし" value={editPrice} onChange={setEditPrice} />
-                          <PriceInput label="HOT" placeholder="HOT価格" value={editHotPrice} onChange={setEditHotPrice} color="red" />
-                          <PriceInput label="ICE" placeholder="ICE価格" value={editIcePrice} onChange={setEditIcePrice} color="blue" />
-                          <StockInput value={editStock} onChange={setEditStock} />
-                        </div>
+              {menuItems.map((item, idx) => {
+                const editCandidateBeans = menuItems.filter(
+                  (m) => m.category === item.category && !m.isSet && m.id !== item.id
+                );
+                const resolvedBeanNames = (item.setBeanIds ?? [])
+                  .map((id) => menuItems.find((m) => m.id === id)?.name)
+                  .filter(Boolean);
+
+                return (
+                  <div key={item.id} className={`flex justify-between items-start px-3 py-2.5 border rounded-lg gap-2 ${item.soldOut ? "border-red-200 bg-red-50/50" : "border-stone-200 bg-white"}`}>
+                    <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                      <div className="flex flex-col shrink-0 mt-0.5">
+                        <button onClick={() => run(() => mutateMenu(menuKey, { type: "moveItem", id: item.id, dir: -1 }))} disabled={isSaving || idx === 0} className="text-stone-400 hover:text-stone-700 disabled:opacity-20 disabled:hover:text-stone-400 h-3 flex items-center"><Chevron up /></button>
+                        <button onClick={() => run(() => mutateMenu(menuKey, { type: "moveItem", id: item.id, dir: 1 }))} disabled={isSaving || idx === menuItems.length - 1} className="text-stone-400 hover:text-stone-700 disabled:opacity-20 disabled:hover:text-stone-400 h-3 flex items-center"><Chevron /></button>
                       </div>
-                    ) : (
-                      <>
-                        <span className={`text-sm font-medium truncate ${item.soldOut ? "text-red-400 line-through" : "text-stone-800"}`}>{item.name}</span>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {item.hotPrice != null && (
-                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-red-100 text-red-700">HOT ¥{item.hotPrice.toLocaleString()}</span>
-                          )}
-                          {item.icePrice != null && (
-                            <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700">ICE ¥{item.icePrice.toLocaleString()}</span>
-                          )}
-                          {item.hotPrice == null && item.icePrice == null && (
-                            <span className="text-sm font-mono font-semibold text-stone-500 tnum">¥{item.price.toLocaleString()}</span>
-                          )}
-                          {item.stock != null && (
-                            <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full tnum ${item.stock === 0 ? "bg-red-100 text-red-600" : "bg-amber-100 text-amber-700"}`}>在庫 {item.stock}</span>
+                      <span className="text-[10px] uppercase tracking-wider bg-stone-100 px-2 py-0.5 rounded text-stone-500 font-semibold shrink-0 mt-0.5">{item.category}</span>
+
+                      {editId === item.id ? (
+                        <div className="flex flex-col gap-2 min-w-0 flex-1">
+                          <input value={editName} {...editNameInput} className="min-w-0 px-2 py-1 border border-stone-300 rounded text-sm focus:border-[#a8823f] focus:outline-none" />
+                          <div className="flex flex-wrap gap-2 items-center">
+                            <PriceInput label="通常" placeholder="HOT/ICEなし" value={editPrice} onChange={setEditPrice} />
+                            <PriceInput label="HOT" placeholder="HOT価格" value={editHotPrice} onChange={setEditHotPrice} color="red" />
+                            <PriceInput label="ICE" placeholder="ICE価格" value={editIcePrice} onChange={setEditIcePrice} color="blue" />
+                            <StockInput value={editStock} onChange={setEditStock} />
+                          </div>
+                          <SetConfigPanel
+                            isSet={editIsSet}
+                            onToggleSet={setEditIsSet}
+                            cupsPerBean={editSetCups}
+                            onChangeCups={setEditSetCups}
+                            selectedBeanIds={editSetBeanIds}
+                            onToggleBeanId={(beanId) =>
+                              setEditSetBeanIds((prev) =>
+                                prev.includes(beanId) ? prev.filter((b) => b !== beanId) : [...prev, beanId]
+                              )
+                            }
+                            candidateItems={editCandidateBeans}
+                          />
+                        </div>
+                      ) : (
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className={`text-sm font-medium truncate ${item.soldOut ? "text-red-400 line-through" : "text-stone-800"}`}>{item.name}</span>
+                            {item.hotPrice != null && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-red-100 text-red-700">HOT ¥{item.hotPrice.toLocaleString()}</span>
+                            )}
+                            {item.icePrice != null && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-blue-100 text-blue-700">ICE ¥{item.icePrice.toLocaleString()}</span>
+                            )}
+                            {item.hotPrice == null && item.icePrice == null && (
+                              <span className="text-sm font-mono font-semibold text-stone-500 tnum">¥{item.price.toLocaleString()}</span>
+                            )}
+                            {item.stock != null && (
+                              <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full tnum ${item.stock === 0 ? "bg-red-100 text-red-600" : "bg-amber-100 text-amber-700"}`}>在庫 {item.stock}</span>
+                            )}
+                            {item.isSet && (
+                              <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-purple-100 text-purple-700">
+                                セット（各{item.setCupsPerBean ?? 0}杯）
+                              </span>
+                            )}
+                          </div>
+                          {item.isSet && resolvedBeanNames.length > 0 && (
+                            <div className="text-[11px] text-stone-400 mt-0.5 truncate">
+                              対象豆: {resolvedBeanNames.join(" / ")}
+                            </div>
                           )}
                         </div>
-                      </>
-                    )}
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 mt-0.5">
+                      {editId === item.id ? (
+                        <>
+                          <button onClick={() => saveEdit(item.id)} disabled={isSaving} className="bg-stone-900 text-white font-medium text-[10px] px-2.5 py-1 rounded hover:bg-stone-800 disabled:opacity-50">保存</button>
+                          <button onClick={() => setEditId(null)} className="bg-white text-stone-500 border border-stone-200 font-medium text-[10px] px-2.5 py-1 rounded hover:bg-stone-50">取消</button>
+                        </>
+                      ) : confirmDeleteId === item.id ? (
+                        <>
+                          <button onClick={() => { run(() => mutateMenu(menuKey, { type: "delete", id: item.id })); setConfirmDeleteId(null); }} disabled={isSaving} className="bg-red-600 text-white font-medium text-[10px] px-2 py-1 rounded hover:bg-red-700 disabled:opacity-50">削除</button>
+                          <button onClick={() => setConfirmDeleteId(null)} className="bg-white text-stone-500 border border-stone-200 font-medium text-[10px] px-2 py-1 rounded hover:bg-stone-50">戻る</button>
+                        </>
+                      ) : (
+                        <>
+                          <button onClick={() => run(() => mutateMenu(menuKey, { type: "toggleSoldOut", id: item.id, value: !item.soldOut }))} disabled={isSaving} className={`text-[10px] uppercase tracking-wider font-bold px-2.5 py-1 rounded-full transition-colors disabled:opacity-50 ${item.soldOut ? "bg-red-500 text-white hover:bg-red-600" : "bg-emerald-50 text-emerald-600 hover:bg-emerald-100"}`}>
+                            {item.soldOut ? "在庫なし" : "販売中"}
+                          </button>
+                          <button onClick={() => startEdit(item)} className="text-stone-400 hover:text-stone-700 text-xs font-medium">編集</button>
+                          <button onClick={() => setConfirmDeleteId(item.id)} className="text-stone-400 hover:text-red-600 text-xs font-medium">削除</button>
+                        </>
+                      )}
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {editId === item.id ? (
-                      <>
-                        <button onClick={() => saveEdit(item.id)} disabled={isSaving} className="bg-stone-900 text-white font-medium text-[10px] px-2.5 py-1 rounded hover:bg-stone-800 disabled:opacity-50">保存</button>
-                        <button onClick={() => setEditId(null)} className="bg-white text-stone-500 border border-stone-200 font-medium text-[10px] px-2.5 py-1 rounded hover:bg-stone-50">取消</button>
-                      </>
-                    ) : confirmDeleteId === item.id ? (
-                      <>
-                        <button onClick={() => { run(() => mutateMenu(menuKey, { type: "delete", id: item.id })); setConfirmDeleteId(null); }} disabled={isSaving} className="bg-red-600 text-white font-medium text-[10px] px-2 py-1 rounded hover:bg-red-700 disabled:opacity-50">削除</button>
-                        <button onClick={() => setConfirmDeleteId(null)} className="bg-white text-stone-500 border border-stone-200 font-medium text-[10px] px-2 py-1 rounded hover:bg-stone-50">戻る</button>
-                      </>
-                    ) : (
-                      <>
-                        <button onClick={() => run(() => mutateMenu(menuKey, { type: "toggleSoldOut", id: item.id, value: !item.soldOut }))} disabled={isSaving} className={`text-[10px] uppercase tracking-wider font-bold px-2.5 py-1 rounded-full transition-colors disabled:opacity-50 ${item.soldOut ? "bg-red-500 text-white hover:bg-red-600" : "bg-emerald-50 text-emerald-600 hover:bg-emerald-100"}`}>
-                          {item.soldOut ? "在庫なし" : "販売中"}
-                        </button>
-                        <button onClick={() => startEdit(item)} className="text-stone-400 hover:text-stone-700 text-xs font-medium">編集</button>
-                        <button onClick={() => setConfirmDeleteId(item.id)} className="text-stone-400 hover:text-red-600 text-xs font-medium">削除</button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

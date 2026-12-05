@@ -1,226 +1,307 @@
 import { doc, runTransaction, serverTimestamp } from "firebase/firestore";
 import { db } from "./firebase";
-import { RawMenuItem, CartItem, CatDef, DEFAULT_CATEGORIES } from "./types";
-import { parseToNumber, baseItemId } from "./utils";
+import { CatDef, DEFAULT_CATEGORIES, MenuItem, CartItem } from "./types";
 import { menuDocId, orderStoreId } from "./stores";
+import { baseItemId } from "./utils";
 
-// undefined値を除去（Firestoreは配列要素内でundefinedもdeleteField()も非対応）
-function sanitizeItem(item: Record<string, unknown>): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(item).filter(([, v]) => v !== undefined));
-}
-
-// ==========================================
-// メニュー（menus/{営業日} または menus/{営業日}__{店舗ID}）の安全な更新
-// 複数人が同時に設定を触ってもデータが先祖返りしないよう
-// 必ず Transaction + merge で適用する
-// ==========================================
-export type MenuAction =
-  | { type: "add"; item: RawMenuItem }
+export type MenuMutation =
+  | { type: "add"; item: MenuItem }
+  | {
+      type: "editItem";
+      id: string;
+      name: string;
+      price: number;
+      hotPrice?: number;
+      icePrice?: number;
+      stock?: number;
+      isSet?: boolean;
+      setCupsPerBean?: number;
+      setBeanIds?: string[];
+    }
   | { type: "delete"; id: string }
-  | { type: "editItem"; id: string; name: string; price: number; hotPrice?: number; icePrice?: number; stock?: number }
-  | { type: "moveItem"; id: string; dir: -1 | 1 }
-  | { type: "setStock"; id: string; value: number | null } // null = 在庫管理をやめる
-  | { type: "consumeStock"; deltas: { id: string; qty: number }[] } // 注文確定時に在庫を減算（0で下限クランプ）
-  | { type: "toggleTicket"; value: boolean }
-  | { type: "toggleAvgTime"; value: boolean }
   | { type: "toggleSoldOut"; id: string; value: boolean }
+  | { type: "moveItem"; id: string; dir: -1 | 1 }
+  | { type: "consumeStock"; deltas: { id: string; qty: number }[] }
   | { type: "addCategory"; cat: CatDef }
   | { type: "renameCategory"; id: string; name: string }
-  | { type: "toggleCategoryTemp"; id: string; value: boolean }
+  | { type: "deleteCategory"; id: string }
   | { type: "moveCategory"; id: string; dir: -1 | 1 }
-  | { type: "deleteCategory"; id: string };
+  | { type: "toggleTicket"; value: boolean }
+  | { type: "toggleAvgTime"; value: boolean };
 
-interface MenuDoc {
-  items?: RawMenuItem[];
-  useTicket?: boolean;
-  showAvgTime?: boolean;
-  categories?: CatDef[];
+function sanitizeMenuItem(item: MenuItem): Record<string, unknown> {
+  const clean: Record<string, unknown> = {
+    id: item.id,
+    name: item.name,
+    price: item.price,
+    category: item.category,
+    soldOut: Boolean(item.soldOut),
+  };
+  if (item.hotPrice != null) clean.hotPrice = item.hotPrice;
+  if (item.icePrice != null) clean.icePrice = item.icePrice;
+  if (item.stock != null) clean.stock = item.stock;
+  if (item.isSet) {
+    clean.isSet = true;
+    clean.setCupsPerBean = item.setCupsPerBean ?? 0;
+    clean.setBeanIds = Array.isArray(item.setBeanIds) ? item.setBeanIds : [];
+  }
+  return clean;
 }
 
-const swap = <T>(arr: T[], i: number, j: number): T[] => {
-  if (i < 0 || j < 0 || i >= arr.length || j >= arr.length) return arr;
-  const next = [...arr];
-  [next[i], next[j]] = [next[j], next[i]];
-  return next;
-};
+export async function mutateMenu(menuKey: string, action: MenuMutation): Promise<void> {
+  const ref = doc(db, "menus", menuKey);
 
-// menuKey は lib/stores.ts の menuDocId(営業日, 店舗ID) で作る
-export async function mutateMenu(menuKey: string, action: MenuAction): Promise<void> {
-  await runTransaction(db, async (transaction) => {
-    const ref = doc(db, "menus", menuKey);
-    const snap = await transaction.get(ref);
-    const data: MenuDoc = snap.exists() ? (snap.data() as MenuDoc) : {};
-    let items: RawMenuItem[] = data.items ?? [];
-    let useTicket: boolean = data.useTicket ?? false;
-    let showAvgTime: boolean = data.showAvgTime ?? false;
-    let categories: CatDef[] = data.categories && data.categories.length ? data.categories : DEFAULT_CATEGORIES;
+  await runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    const data = snap.exists() ? snap.data() : {};
+    const items: MenuItem[] = Array.isArray(data.items) ? [...data.items] : [];
+    const categories: CatDef[] =
+      Array.isArray(data.categories) && data.categories.length > 0
+        ? [...data.categories]
+        : [...DEFAULT_CATEGORIES];
+    let useTicket = Boolean(data.useTicket);
+    let showAvgTime = Boolean(data.showAvgTime);
 
     switch (action.type) {
-      case "add":
-        items = [...items, sanitizeItem(action.item as unknown as Record<string, unknown>) as unknown as RawMenuItem];
+      case "add": {
+        items.push(sanitizeMenuItem(action.item) as unknown as MenuItem);
         break;
-      case "delete":
-        items = items.filter((i) => String(i.id) !== action.id);
+      }
+      case "editItem": {
+        const idx = items.findIndex((i) => i.id === action.id);
+        if (idx > -1) {
+          const updated: MenuItem = {
+            ...items[idx],
+            name: action.name,
+            price: action.price,
+            hotPrice: action.hotPrice,
+            icePrice: action.icePrice,
+            stock: action.stock,
+            isSet: action.isSet,
+            setCupsPerBean: action.setCupsPerBean,
+            setBeanIds: action.setBeanIds,
+          };
+          items[idx] = sanitizeMenuItem(updated) as unknown as MenuItem;
+        }
         break;
-      case "editItem":
-        items = items.map((i) =>
-          String(i.id) === action.id
-            ? sanitizeItem({ ...i, name: action.name, price: action.price, hotPrice: action.hotPrice, icePrice: action.icePrice, stock: action.stock }) as unknown as RawMenuItem
-            : i
-        );
+      }
+      case "delete": {
+        const idx = items.findIndex((i) => i.id === action.id);
+        if (idx > -1) items.splice(idx, 1);
         break;
-      case "setStock":
-        items = items.map((i) =>
-          String(i.id) === action.id
-            ? sanitizeItem({ ...i, stock: action.value === null ? undefined : Math.max(0, action.value) }) as unknown as RawMenuItem
-            : i
-        );
-        break;
-      case "consumeStock": {
-        const deltaMap = new Map(action.deltas.map((d) => [d.id, d.qty]));
-        items = items.map((i) => {
-          const qty = deltaMap.get(String(i.id));
-          if (!qty || i.stock == null) return i;
-          return { ...i, stock: Math.max(0, parseToNumber(i.stock) - qty) };
-        });
+      }
+      case "toggleSoldOut": {
+        const idx = items.findIndex((i) => i.id === action.id);
+        if (idx > -1) items[idx] = { ...items[idx], soldOut: action.value };
         break;
       }
       case "moveItem": {
-        const idx = items.findIndex((i) => String(i.id) === action.id);
-        items = swap(items, idx, idx + action.dir);
-        break;
-      }
-      case "toggleTicket":
-        useTicket = action.value;
-        break;
-      case "toggleAvgTime":
-        showAvgTime = action.value;
-        break;
-      case "toggleSoldOut":
-        items = items.map((i) => (String(i.id) === action.id ? { ...i, soldOut: action.value } : i));
-        break;
-      case "addCategory":
-        categories = [...categories, action.cat];
-        break;
-      case "renameCategory": {
-        const target = categories.find((c) => c.id === action.id);
-        const oldName = target?.name;
-        categories = categories.map((c) => (c.id === action.id ? { ...c, name: action.name } : c));
-        if (oldName && oldName !== action.name) {
-          items = items.map((i) => (i.category === oldName ? { ...i, category: action.name } : i));
+        const idx = items.findIndex((i) => i.id === action.id);
+        const target = idx + action.dir;
+        if (idx > -1 && target >= 0 && target < items.length) {
+          const [moved] = items.splice(idx, 1);
+          items.splice(target, 0, moved);
         }
         break;
       }
-      case "toggleCategoryTemp":
-        categories = categories.map((c) => (c.id === action.id ? { ...c, hasTemp: action.value } : c));
+      case "consumeStock": {
+        for (const d of action.deltas) {
+          const idx = items.findIndex((i) => i.id === d.id);
+          if (idx > -1 && items[idx].stock != null) {
+            const nextStock = Math.max(0, (items[idx].stock ?? 0) - d.qty);
+            items[idx] = { ...items[idx], stock: nextStock };
+          }
+        }
         break;
-      case "moveCategory": {
+      }
+      case "addCategory": {
+        categories.push(action.cat);
+        break;
+      }
+      case "renameCategory": {
         const idx = categories.findIndex((c) => c.id === action.id);
-        categories = swap(categories, idx, idx + action.dir);
+        if (idx > -1) {
+          const oldName = categories[idx].name;
+          categories[idx] = { ...categories[idx], name: action.name };
+          for (let i = 0; i < items.length; i++) {
+            if (items[i].category === oldName) {
+              items[i] = { ...items[i], category: action.name };
+            }
+          }
+        }
         break;
       }
       case "deleteCategory": {
-        const target = categories.find((c) => c.id === action.id);
-        const remaining = categories.filter((c) => c.id !== action.id);
-        const fallback = remaining[0]?.name ?? "その他";
-        if (target) {
-          items = items.map((i) => (i.category === target.name ? { ...i, category: fallback } : i));
+        if (categories.length <= 1) break;
+        const idx = categories.findIndex((c) => c.id === action.id);
+        if (idx > -1) {
+          const removedName = categories[idx].name;
+          categories.splice(idx, 1);
+          const fallbackName = categories[0].name;
+          for (let i = 0; i < items.length; i++) {
+            if (items[i].category === removedName) {
+              items[i] = { ...items[i], category: fallbackName };
+            }
+          }
         }
-        categories = remaining;
+        break;
+      }
+      case "moveCategory": {
+        const idx = categories.findIndex((c) => c.id === action.id);
+        const target = idx + action.dir;
+        if (idx > -1 && target >= 0 && target < categories.length) {
+          const [moved] = categories.splice(idx, 1);
+          categories.splice(target, 0, moved);
+        }
+        break;
+      }
+      case "toggleTicket": {
+        useTicket = action.value;
+        break;
+      }
+      case "toggleAvgTime": {
+        showAvgTime = action.value;
         break;
       }
     }
 
-    transaction.set(ref, { items, useTicket, showAvgTime, categories }, { merge: true });
+    tx.set(
+      ref,
+      {
+        items: items.map((it) => sanitizeMenuItem(it)),
+        categories,
+        useTicket,
+        showAvgTime,
+      },
+      { merge: true }
+    );
   });
 }
 
-// ==========================================
-// 注文の取消＋在庫の足し戻し
-// ステータス更新と在庫加算を同じ Transaction で行うことで、
-// 2台の端末が同時に取消しても在庫が二重に戻らないようにする
-// ==========================================
+// 注文取消と同時に、在庫管理中の商品の在庫を元に戻す（戻り値: 戻した合計点数）
 export async function cancelOrderWithRestock(orderId: string): Promise<number> {
-  return await runTransaction(db, async (transaction) => {
-    const orderRef = doc(db, "orders", orderId);
-    const orderSnap = await transaction.get(orderRef);
+  const orderRef = doc(db, "orders", orderId);
+
+  return await runTransaction(db, async (tx) => {
+    const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists()) throw new Error("注文が見つかりません");
-    const order = orderSnap.data() as { status?: string; date?: string; store?: string; items?: CartItem[] };
-    if (order.status === "cancelled") return 0; // 既に他の端末で取消済み
+    const orderData = orderSnap.data();
+    if (orderData.status === "cancelled") return 0;
 
-    // 商品ID（HOT/ICE の枝番を除く）ごとの数量を集計
-    const qtyByBase = new Map<string, number>();
-    (order.items ?? []).forEach((i) => {
-      const base = baseItemId(String(i.id));
-      qtyByBase.set(base, (qtyByBase.get(base) || 0) + parseToNumber(i.quantity));
-    });
+    const dateStr = String(orderData.date || "");
+    const storeId = orderStoreId(orderData as { store?: string });
+    const mKey = menuDocId(dateStr, storeId);
+    const menuRef = doc(db, "menus", mKey);
+    const menuSnap = await tx.get(menuRef);
 
-    // 在庫管理中の商品にだけ数量を足し戻す（メニューから削除済みの商品はスキップ）
     let restockedQty = 0;
-    if (order.date && qtyByBase.size > 0) {
-      const menuRef = doc(db, "menus", menuDocId(order.date, orderStoreId(order)));
-      const menuSnap = await transaction.get(menuRef);
-      if (menuSnap.exists()) {
-        const data = menuSnap.data() as MenuDoc;
-        const items = (data.items ?? []).map((i) => {
-          const qty = qtyByBase.get(String(i.id));
-          if (!qty || i.stock == null) return i;
+    const orderItems = Array.isArray(orderData.items) ? (orderData.items as CartItem[]) : [];
+
+    if (menuSnap.exists() && dateStr) {
+      const mData = menuSnap.data();
+      const menuItems: MenuItem[] = Array.isArray(mData.items) ? [...mData.items] : [];
+      let menuChanged = false;
+
+      const qtyByBase: Record<string, number> = {};
+      for (const ci of orderItems) {
+        const base = baseItemId(ci.id);
+        qtyByBase[base] = (qtyByBase[base] || 0) + (ci.quantity || 0);
+      }
+
+      for (const [baseId, qty] of Object.entries(qtyByBase)) {
+        const idx = menuItems.findIndex((m) => m.id === baseId);
+        if (idx > -1 && menuItems[idx].stock != null && qty > 0) {
+          menuItems[idx] = { ...menuItems[idx], stock: (menuItems[idx].stock ?? 0) + qty };
           restockedQty += qty;
-          return { ...i, stock: parseToNumber(i.stock) + qty };
-        });
-        if (restockedQty > 0) transaction.set(menuRef, { items }, { merge: true });
+          menuChanged = true;
+        }
+      }
+
+      if (menuChanged) {
+        tx.set(menuRef, { items: menuItems.map((it) => sanitizeMenuItem(it)) }, { merge: true });
       }
     }
 
-    transaction.update(orderRef, { status: "cancelled" });
+    tx.update(orderRef, {
+      status: "cancelled",
+      cancelledAt: serverTimestamp(),
+    });
+
     return restockedQty;
   });
 }
 
-// ==========================================
-// 注文の編集保存＋在庫の差分調整
-// 編集前後の数量差分だけ在庫を増減する（増えた分は減算、減った分は足し戻し）。
-// 取消と同様、注文の更新と在庫の調整を同じ Transaction で行う
-// ==========================================
-// 戻り値: 在庫を調整した商品の種類数（0 = 在庫管理中の商品に増減なし）
-export async function updateOrderWithStockAdjust(orderId: string, newItems: CartItem[], newTotalPrice: number): Promise<number> {
-  return await runTransaction(db, async (transaction) => {
-    const orderRef = doc(db, "orders", orderId);
-    const orderSnap = await transaction.get(orderRef);
+// 注文内容の編集と同時に、変更前後の差分だけ在庫を増減する（戻り値: 在庫調整した商品種類数）
+export async function updateOrderWithStockAdjust(
+  orderId: string,
+  newItems: CartItem[],
+  newTotal: number
+): Promise<number> {
+  const orderRef = doc(db, "orders", orderId);
+
+  return await runTransaction(db, async (tx) => {
+    const orderSnap = await tx.get(orderRef);
     if (!orderSnap.exists()) throw new Error("注文が見つかりません");
-    const order = orderSnap.data() as { status?: string; date?: string; store?: string; items?: CartItem[] };
-    // 取消済みの注文は在庫が既に足し戻されているため、ここで編集すると在庫がズレる
-    if (order.status === "cancelled") throw new Error("この注文は取消済みのため編集できません");
+    const orderData = orderSnap.data();
+    if (orderData.status === "cancelled") {
+      throw new Error("取消済みの注文は編集できません");
+    }
 
-    // 商品ID（HOT/ICE の枝番を除く）ごとに「編集後 − 編集前」の数量差分を集計
-    const deltaByBase = new Map<string, number>();
-    (order.items ?? []).forEach((i) => {
-      const base = baseItemId(String(i.id));
-      deltaByBase.set(base, (deltaByBase.get(base) || 0) - parseToNumber(i.quantity));
-    });
-    newItems.forEach((i) => {
-      const base = baseItemId(String(i.id));
-      deltaByBase.set(base, (deltaByBase.get(base) || 0) + parseToNumber(i.quantity));
+    const oldItems = Array.isArray(orderData.items) ? (orderData.items as CartItem[]) : [];
+    const oldByBase: Record<string, number> = {};
+    for (const ci of oldItems) {
+      const base = baseItemId(ci.id);
+      oldByBase[base] = (oldByBase[base] || 0) + (ci.quantity || 0);
+    }
+
+    const newByBase: Record<string, number> = {};
+    for (const ci of newItems) {
+      const base = baseItemId(ci.id);
+      newByBase[base] = (newByBase[base] || 0) + (ci.quantity || 0);
+    }
+
+    const allBaseIds = new Set([...Object.keys(oldByBase), ...Object.keys(newByBase)]);
+    const deltas: Record<string, number> = {};
+    allBaseIds.forEach((baseId) => {
+      const diff = (newByBase[baseId] || 0) - (oldByBase[baseId] || 0);
+      if (diff !== 0) deltas[baseId] = diff;
     });
 
-    // 在庫管理中の商品にだけ差分を適用（メニューから削除済みの商品はスキップ。0で下限クランプ）
     let adjustedKinds = 0;
-    if (order.date) {
-      const menuRef = doc(db, "menus", menuDocId(order.date, orderStoreId(order)));
-      const menuSnap = await transaction.get(menuRef);
+    const dateStr = String(orderData.date || "");
+    const storeId = orderStoreId(orderData as { store?: string });
+
+    if (Object.keys(deltas).length > 0 && dateStr) {
+      const mKey = menuDocId(dateStr, storeId);
+      const menuRef = doc(db, "menus", mKey);
+      const menuSnap = await tx.get(menuRef);
+
       if (menuSnap.exists()) {
-        const data = menuSnap.data() as MenuDoc;
-        const items = (data.items ?? []).map((i) => {
-          const delta = deltaByBase.get(String(i.id));
-          if (!delta || i.stock == null) return i;
-          adjustedKinds += 1;
-          return { ...i, stock: Math.max(0, parseToNumber(i.stock) - delta) };
-        });
-        if (adjustedKinds > 0) transaction.set(menuRef, { items }, { merge: true });
+        const mData = menuSnap.data();
+        const menuItems: MenuItem[] = Array.isArray(mData.items) ? [...mData.items] : [];
+        let menuChanged = false;
+
+        for (const [baseId, diff] of Object.entries(deltas)) {
+          const idx = menuItems.findIndex((m) => m.id === baseId);
+          if (idx > -1 && menuItems[idx].stock != null) {
+            const nextStock = Math.max(0, (menuItems[idx].stock ?? 0) - diff);
+            menuItems[idx] = { ...menuItems[idx], stock: nextStock };
+            adjustedKinds += 1;
+            menuChanged = true;
+          }
+        }
+
+        if (menuChanged) {
+          tx.set(menuRef, { items: menuItems.map((it) => sanitizeMenuItem(it)) }, { merge: true });
+        }
       }
     }
 
-    transaction.update(orderRef, { items: newItems, totalPrice: newTotalPrice, updatedAt: serverTimestamp() });
+    tx.update(orderRef, {
+      items: newItems,
+      totalPrice: newTotal,
+    });
+
     return adjustedKinds;
   });
 }

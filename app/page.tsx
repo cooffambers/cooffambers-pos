@@ -18,6 +18,13 @@ const Loading = () => <div className="text-center py-24 text-zinc-400 text-sm tr
 const DashboardView = dynamic(() => import("./dashboard-view"), { loading: Loading, ssr: false });
 const PeriodView = dynamic(() => import("./period-view"), { loading: Loading, ssr: false });
 
+function resolveBasePrice(item: { price: number; hotPrice?: number; icePrice?: number }): number {
+  if (item.price > 0) return item.price;
+  if (item.hotPrice != null && item.hotPrice > 0) return item.hotPrice;
+  if (item.icePrice != null && item.icePrice > 0) return item.icePrice;
+  return item.price;
+}
+
 function OrderNotifier({ orders, isOrdersLoading, active, soundOn }: { orders: Order[]; isOrdersLoading: boolean; active: boolean; soundOn: boolean }) {
   const { showToast } = useToast();
   const seenIds = useRef<Set<string> | null>(null);
@@ -84,7 +91,6 @@ export default function App() {
   const [isOrdersLoading, setIsOrdersLoading] = useState(true);
   const [isMenuLoading, setIsMenuLoading] = useState(true);
 
-  // 整理番号は自動採番せず毎回手入力（誤打防止のため営業日・店舗切替時に空へリセット）
   const [ticketNumber, setTicketNumber] = useState("");
 
   const [soundOn, setSoundOn] = useState(false);
@@ -144,16 +150,29 @@ export default function App() {
     const unsubscribe = onSnapshot(menuRef, (docSnap) => {
       if (docSnap.exists()) {
         const rawItems = (docSnap.data().items || []) as RawMenuItem[];
-        const safeItems: MenuItem[] = rawItems.map((item) => ({
-          id: String(item.id),
-          name: String(item.name),
-          price: parseToNumber(item.price),
-          category: String(item.category),
-          soldOut: Boolean(item.soldOut),
-          ...(item.hotPrice != null && { hotPrice: parseToNumber(item.hotPrice) }),
-          ...(item.icePrice != null && { icePrice: parseToNumber(item.icePrice) }),
-          ...(item.stock != null && { stock: parseToNumber(item.stock) }),
-        }));
+        const safeItems: MenuItem[] = rawItems.map((item) => {
+          const parsedPrice = parseToNumber(String(item.price ?? 0));
+          const hotPrice = item.hotPrice != null ? parseToNumber(String(item.hotPrice)) : undefined;
+          const icePrice = item.icePrice != null ? parseToNumber(String(item.icePrice)) : undefined;
+          const isSet = Boolean(item.isSet);
+          const setCupsPerBean = item.setCupsPerBean != null ? Number(item.setCupsPerBean) : undefined;
+          const setBeanIds = Array.isArray(item.setBeanIds) ? item.setBeanIds.map(String) : undefined;
+          return {
+            id: String(item.id),
+            name: String(item.name),
+            price: resolveBasePrice({ price: parsedPrice, hotPrice, icePrice }),
+            category: String(item.category),
+            soldOut: Boolean(item.soldOut),
+            ...(hotPrice != null && { hotPrice }),
+            ...(icePrice != null && { icePrice }),
+            ...(item.stock != null && { stock: parseToNumber(String(item.stock)) }),
+            ...(isSet && {
+              isSet: true,
+              setCupsPerBean: Number.isFinite(setCupsPerBean) ? setCupsPerBean : 0,
+              setBeanIds: setBeanIds ?? [],
+            }),
+          };
+        });
         setMenuItems(safeItems);
         const rawCats = docSnap.data().categories as CatDef[] | undefined;
         setCategories(
@@ -178,7 +197,6 @@ export default function App() {
     setTicketNumber("");
   }, [menuKey]);
 
-  // 製造待ち件数と、提供（お渡し）待ち件数を個別にカウント
   const unmadeCount = useMemo(
     () => orders.filter((o) => o.status === "pending" && o.items.some((i) => !i.prepared && !i.served)).length,
     [orders]
@@ -194,7 +212,6 @@ export default function App() {
     <ToastProvider>
       <OrderNotifier key={menuKey} orders={orders} isOrdersLoading={isOrdersLoading} active={mode === "barista" || mode === "serve"} soundOn={soundOn} />
       <div className="min-h-screen bg-zinc-100 text-zinc-900 flex flex-col">
-        {/* コンパクトなトップヘッダー（3本線ハンバーガー ＋ 現在の画面名 ＋ 店舗バッジ） */}
         <header className="bg-white border-b border-zinc-200 sticky top-0 z-40 h-14 flex items-center">
           <div className="w-full max-w-7xl mx-auto px-4 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -241,14 +258,12 @@ export default function App() {
           </div>
         </header>
 
-        {/* 3本線ドロワーメニュー（スライド＆フェードアニメーション対応） */}
         <div
           aria-hidden={!drawerOpen}
           className={`fixed inset-0 z-50 flex transition-visibility duration-300 ${
             drawerOpen ? "visible pointer-events-auto" : "invisible pointer-events-none"
           }`}
         >
-          {/* 背景オーバーレイ（フェードイン・アウト） */}
           <div
             onClick={() => setDrawerOpen(false)}
             className={`fixed inset-0 bg-zinc-950/40 backdrop-blur-[1px] transition-opacity duration-300 ease-out ${
@@ -256,7 +271,6 @@ export default function App() {
             }`}
           />
 
-          {/* ドロワー本体（左から滑らかにスライド） */}
           <aside
             className={`relative w-72 max-w-[82vw] bg-white h-[100dvh] overflow-y-auto shadow-2xl border-r border-zinc-200 flex flex-col justify-between z-10 transform transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               drawerOpen ? "translate-x-0" : "-translate-x-full"

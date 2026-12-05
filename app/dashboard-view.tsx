@@ -39,9 +39,10 @@ export default function DashboardView({
   // createdAt を持つ注文だけを 1 度だけパースしてキャッシュ
   const parsedOrders = useMemo(() => {
     return orders
-      .filter((o) => o.createdAt)
+      .filter((o) => o.createdAt && typeof (o.createdAt as { seconds?: number }).seconds === "number")
       .map((o) => {
-        const dateObj = new Date(o.createdAt!.seconds * 1000);
+        const ts = o.createdAt as { seconds: number };
+        const dateObj = new Date(ts.seconds * 1000);
         return {
           ...o,
           hour: dateObj.getHours(),

@@ -1,6 +1,5 @@
-import { Timestamp } from "firebase/firestore";
-
 export type Mode = "cashier" | "barista" | "serve" | "dashboard" | "period" | "settings";
+export type TempOption = "Hot" | "Ice";
 
 export interface CatDef {
   id: string;
@@ -9,12 +8,10 @@ export interface CatDef {
 }
 
 export const DEFAULT_CATEGORIES: CatDef[] = [
-  { id: "drink", name: "ドリンク", hasTemp: false },
+  { id: "drink", name: "ドリンク", hasTemp: true },
   { id: "food", name: "フード", hasTemp: false },
   { id: "other", name: "その他", hasTemp: false },
 ];
-
-export type TempOption = "Hot" | "Ice";
 
 export interface MenuItem {
   id: string;
@@ -25,28 +22,35 @@ export interface MenuItem {
   hotPrice?: number;
   icePrice?: number;
   stock?: number;
+  // セット商品設定（飲み比べセット等）
+  isSet?: boolean;
+  setCupsPerBean?: number; // 1セットあたりの各豆の消費杯数（例: 0.5, 1, 0）
+  setBeanIds?: string[];   // 展開先の対象豆IDリスト
 }
 
 export interface RawMenuItem {
-  id: string | number;
-  name: string;
-  price: string | number;
-  category: string;
-  soldOut?: boolean;
-  hotPrice?: string | number;
-  icePrice?: string | number;
-  stock?: string | number;
+  id?: unknown;
+  name?: unknown;
+  price?: unknown;
+  category?: unknown;
+  soldOut?: unknown;
+  hotPrice?: unknown;
+  icePrice?: unknown;
+  stock?: unknown;
+  isSet?: unknown;
+  setCupsPerBean?: unknown;
+  setBeanIds?: unknown;
 }
 
 export interface CartItem {
   id: string;
   name: string;
   price: number;
-  temperature?: "Hot" | "Ice";
-  quantity: number;
   category: string;
-  prepared?: boolean; // バリスタ側の「作り完了」チェック
-  served?: boolean;   // 提供側の「お渡し完了」チェック
+  quantity: number;
+  temperature?: TempOption;
+  prepared?: boolean;
+  served?: boolean;
 }
 
 export interface Order {
@@ -57,8 +61,9 @@ export interface Order {
   status: "pending" | "completed" | "cancelled";
   date: string;
   store?: string;
-  createdAt: Timestamp | null;
-  completedAt?: Timestamp | null;
   ticketNumber?: string | null;
   handedAtRegister?: boolean;
+  createdAt?: unknown;
+  completedAt?: unknown;
+  cancelledAt?: unknown;
 }
