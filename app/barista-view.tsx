@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
-import { MenuItem, Order, CatDef, DEFAULT_CATEGORIES } from "../lib/types";
+import { MenuItem, Order, CatDef, DEFAULT_CATEGORIES, SetComponent } from "../lib/types";
 import { baseItemId, formatElapsed } from "../lib/utils";
 
 const CUPS_PER_BATCH = 2;
@@ -30,8 +30,21 @@ interface QueueOrderItem {
   itemName: string;
   temperature?: string;
   quantity: number;
+  fromSetName?: string;
   elapsedMs: number;
   isUrgent: boolean;
+}
+
+function getSetComponents(menuDef?: MenuItem): SetComponent[] {
+  if (!menuDef?.isSet) return [];
+  if (Array.isArray(menuDef.setComponents) && menuDef.setComponents.length > 0) {
+    return menuDef.setComponents;
+  }
+  if (Array.isArray(menuDef.setBeanIds) && menuDef.setBeanIds.length > 0) {
+    const qty = menuDef.setCupsPerBean ?? 0;
+    return menuDef.setBeanIds.map((id) => ({ itemId: id, quantity: qty }));
+  }
+  return [];
 }
 
 export default function BaristaView({
@@ -50,11 +63,8 @@ export default function BaristaView({
   soundOn: boolean;
   onToggleSound: () => void;
 }) {
-  // 端末（iPad）ごとに選択したカテゴリタブを記憶
   const [selectedCategory, setSelectedCategory] = useState<string>("");
-  // カテゴリごとの表示モード（batch: 優先指示ボード / queue: 1杯ずつ注文順）
   const [laneModes, setLaneModes] = useState<Record<string, LaneMode>>({});
-  // 長時間待機アラートのしきい値（分）
   const [urgentMinutes, setUrgentMinutes] = useState<number>(5);
   const [now, setNow] = useState(() => Date.now());
 
@@ -86,7 +96,6 @@ export default function BaristaView({
     localStorage.setItem("cooffambers-barista-category", catName);
   };
 
-  // デフォルトの表示モード判定（「アレンジ」「フード」以外はバッチ指示モードを初期値に）
   const getLaneMode = (catName: string): LaneMode => {
     if (laneModes[catName]) return laneModes[catName];
     if (catName.includes("アレンジ") || catName.includes("フード") || catName.includes("その他")) {
@@ -103,7 +112,6 @@ export default function BaristaView({
     localStorage.setItem("cooffambers-barista-lane-modes", JSON.stringify(updated));
   };
 
-  // MenuItem を ID / 名前で引けるマップ
   const menuById = useMemo(() => {
     const map = new Map<string, MenuItem>();
     menuItems.forEach((m) => map.set(m.id, m));
@@ -116,7 +124,7 @@ export default function BaristaView({
     return map;
   }, [menuItems]);
 
-  // カテゴリ別の未提供バッジ集計（他タブの緊急・待機件数もひと目で分かるように）
+  // カテゴリ別の未提供バッジ集計（セット商品の構成アイテムもそれぞれの担当カテゴリへ自動振り分け）
   const categoryStats = useMemo(() => {
     const stats: Record<string, { pendingCount: number; hasUrgent: boolean }> = {};
     categories.forEach((c) => {
@@ -124,26 +132,45 @@ export default function BaristaView({
     });
     const urgentThresholdMs = urgentMinutes * 60 * 1000;
 
+    const addStat = (catName: string, qty: number, isUrgent: boolean) => {
+      if (qty <= 0) return;
+      if (!stats[catName]) stats[catName] = { pendingCount: 0, hasUrgent: false };
+      stats[catName].pendingCount = Math.round((stats[catName].pendingCount + qty) * 10) / 10;
+      if (isUrgent) stats[catName].hasUrgent = true;
+    };
+
     orders.forEach((order) => {
       if (order.status !== "pending") return;
       const createdAtMs =
-        order.createdAt && typeof (order.createdAt as { toMillis?: () => number }).toMillis === "function"
-          ? (order.createdAt as { toMillis: () => number }).toMillis()
+        order.createdAt && typeof order.createdAt.toMillis === "function"
+          ? order.createdAt.toMillis()
+          : order.createdAt && typeof order.createdAt.seconds === "number"
+          ? order.createdAt.seconds * 1000
           : now;
       const elapsedMs = Math.max(0, now - createdAtMs);
       const isUrgent = elapsedMs >= urgentThresholdMs;
 
-      (order.items || []).forEach((item) => {
-        if (item.served) return;
-        const cat = item.category || categories[0]?.name || "ドリンク";
-        if (!stats[cat]) stats[cat] = { pendingCount: 0, hasUrgent: false };
-        stats[cat].pendingCount += item.quantity;
-        if (isUrgent) stats[cat].hasUrgent = true;
+      (order.items || []).forEach((cartItem) => {
+        if (cartItem.served) return;
+        const rawId = baseItemId(cartItem.id);
+        const menuDef = menuById.get(rawId) ?? menuByName.get(cartItem.name);
+        const setComps = getSetComponents(menuDef);
+
+        if (setComps.length > 0) {
+          setComps.forEach((comp) => {
+            const target = menuById.get(comp.itemId);
+            const targetCat = target?.category ?? menuDef?.category ?? cartItem.category;
+            addStat(targetCat, cartItem.quantity * comp.quantity, isUrgent);
+          });
+        } else {
+          const cat = menuDef?.category ?? cartItem.category ?? categories[0]?.name ?? "ドリンク";
+          addStat(cat, cartItem.quantity, isUrgent);
+        }
       });
     });
 
     return stats;
-  }, [orders, categories, urgentMinutes, now]);
+  }, [orders, categories, menuById, menuByName, urgentMinutes, now]);
 
   // 選択中カテゴリのバッチ指示データ＆キューデータ算出
   const { batchTasks, queueItems, totalCupsInTab, totalBatchesInTab } = useMemo(() => {
@@ -201,44 +228,48 @@ export default function BaristaView({
     orders.forEach((order) => {
       if (order.status !== "pending") return;
       const createdAtMs =
-        order.createdAt && typeof (order.createdAt as { toMillis?: () => number }).toMillis === "function"
-          ? (order.createdAt as { toMillis: () => number }).toMillis()
+        order.createdAt && typeof order.createdAt.toMillis === "function"
+          ? order.createdAt.toMillis()
+          : order.createdAt && typeof order.createdAt.seconds === "number"
+          ? order.createdAt.seconds * 1000
           : now;
       const elapsedMs = Math.max(0, now - createdAtMs);
 
       (order.items || []).forEach((cartItem, idx) => {
-        // 提供側で「渡済（served）」になった瞬間に自動消滅
         if (cartItem.served) return;
 
         const rawId = baseItemId(cartItem.id);
         const menuDef = menuById.get(rawId) ?? menuByName.get(cartItem.name);
-        const itemCategory = menuDef?.category ?? cartItem.category;
+        const setComps = getSetComponents(menuDef);
 
-        if (itemCategory !== activeCategory) return;
+        if (setComps.length > 0) {
+          // セット商品：構成アイテムごとにそれぞれの担当カテゴリへ展開
+          setComps.forEach((comp, cIdx) => {
+            if (comp.quantity <= 0) return;
+            const target = menuById.get(comp.itemId);
+            const targetCat = target?.category ?? menuDef?.category ?? cartItem.category;
+            if (targetCat !== activeCategory) return;
 
-        // 1. キューモード用（1杯ずつ注文順）のデータ追加
-        queueList.push({
-          key: `${order.id}-${cartItem.id}-${idx}`,
-          orderId: order.id,
-          orderNumber: order.orderNumber,
-          ticketNumber: order.ticketNumber ?? null,
-          itemName: cartItem.name,
-          temperature: cartItem.temperature,
-          quantity: cartItem.quantity,
-          elapsedMs,
-          isUrgent: elapsedMs >= urgentThresholdMs,
-        });
+            const targetId = target?.id ?? comp.itemId;
+            const targetName = target?.name ?? comp.itemId;
+            const expandedQty = Math.round(cartItem.quantity * comp.quantity * 10) / 10;
 
-        // 2. バッチ指示モード用の豆別集計
-        if (menuDef?.isSet && Array.isArray(menuDef.setBeanIds) && menuDef.setBeanIds.length > 0) {
-          const cupsPerBean = menuDef.setCupsPerBean ?? 0;
-          menuDef.setBeanIds.forEach((targetBeanId) => {
-            const targetBean = menuById.get(targetBeanId);
-            const targetName = targetBean?.name ?? targetBeanId;
+            queueList.push({
+              key: `${order.id}-${cartItem.id}-${idx}-set-${cIdx}`,
+              orderId: order.id,
+              orderNumber: order.orderNumber,
+              ticketNumber: order.ticketNumber ?? null,
+              itemName: targetName,
+              quantity: expandedQty,
+              fromSetName: cartItem.name,
+              elapsedMs,
+              isUrgent: elapsedMs >= urgentThresholdMs,
+            });
+
             addDemand(
-              targetBeanId,
+              targetId,
               targetName,
-              cartItem.quantity * cupsPerBean,
+              expandedQty,
               true,
               createdAtMs,
               order.ticketNumber ?? null,
@@ -246,8 +277,25 @@ export default function BaristaView({
             );
           });
         } else {
+          // 通常商品
+          const itemCategory = menuDef?.category ?? cartItem.category;
+          if (itemCategory !== activeCategory) return;
+
           const targetId = menuDef?.id ?? cartItem.name;
           const targetName = menuDef?.name ?? cartItem.name;
+
+          queueList.push({
+            key: `${order.id}-${cartItem.id}-${idx}`,
+            orderId: order.id,
+            orderNumber: order.orderNumber,
+            ticketNumber: order.ticketNumber ?? null,
+            itemName: cartItem.name,
+            temperature: cartItem.temperature,
+            quantity: cartItem.quantity,
+            elapsedMs,
+            isUrgent: elapsedMs >= urgentThresholdMs,
+          });
+
           addDemand(
             targetId,
             targetName,
@@ -261,8 +309,6 @@ export default function BaristaView({
       });
     });
 
-    // 重み計算：長時間待機を最優先しつつ、同時間帯なら杯数・伝票数が多い豆を上位へ
-    // スコア = 最古注文の待機秒数 + (必要杯数 × 30) + (絡んでいる伝票数 × 15)
     const tasks: BeanBatchTask[] = Array.from(beanMap.values()).map((info) => {
       const totalCups = Math.round((info.singleCups + info.setCups) * 10) / 10;
       const singleCups = Math.round(info.singleCups * 10) / 10;
@@ -288,16 +334,12 @@ export default function BaristaView({
       };
     });
 
-    // ソート順：
-    // 1. 長時間待機アラート（isUrgent）が最優先で割り込み（より長く待っている順）
-    // 2. 優先度スコアが高い順
     tasks.sort((a, b) => {
       if (a.isUrgent !== b.isUrgent) return a.isUrgent ? -1 : 1;
       if (a.isUrgent && b.isUrgent) return b.oldestOrderMs - a.oldestOrderMs;
       return b.priorityScore - a.priorityScore;
     });
 
-    // キューモードは純粋な先着順（経過時間が長い順）
     queueList.sort((a, b) => b.elapsedMs - a.elapsedMs);
 
     const cupsSum = Math.round(tasks.reduce((s, t) => s + t.totalCups, 0) * 10) / 10;
@@ -355,7 +397,6 @@ export default function BaristaView({
         </div>
 
         <div className="flex items-center gap-2 pr-1">
-          {/* 表示形式の切替（バッチ指示 vs 1杯ずつ注文順） */}
           <button
             onClick={() => toggleLaneMode(activeCategory)}
             className="px-3 py-2 rounded-lg text-xs font-bold bg-zinc-100 hover:bg-zinc-200 text-zinc-700 border border-zinc-200 transition-colors"
@@ -402,8 +443,8 @@ export default function BaristaView({
               <div className="text-2xl font-black tnum text-amber-400">
                 {currentMode === "batch"
                   ? totalCupsInTab
-                  : queueItems.reduce((s, q) => s + q.quantity, 0)}
-                <span className="text-xs font-bold text-zinc-300 ml-1">杯分</span>
+                  : Math.round(queueItems.reduce((s, q) => s + q.quantity, 0) * 10) / 10}
+                <span className="text-xs font-bold text-zinc-300 ml-1">杯/個</span>
               </div>
             </div>
             {currentMode === "batch" && (
@@ -418,7 +459,6 @@ export default function BaristaView({
           </div>
         </div>
 
-        {/* 長時間アラート基準時間 */}
         <div className="flex items-center gap-1.5 bg-zinc-800 px-3 py-1.5 rounded-lg border border-zinc-700">
           <span className="text-[11px] font-bold text-zinc-400">最優先アラート基準:</span>
           {[3, 5, 8].map((min) => (
@@ -435,7 +475,7 @@ export default function BaristaView({
         </div>
       </div>
 
-      {/* 3A. バッチ指示モード（ドリップ用：優先 1位から順に割り振り） */}
+      {/* 3A. バッチ指示モード（ドリップ用） */}
       {currentMode === "batch" && (
         <>
           {batchTasks.length === 0 ? (
@@ -554,7 +594,7 @@ export default function BaristaView({
         </>
       )}
 
-      {/* 3B. 1杯ずつ注文順モード（アレンジ用：先着順に1つずつ作成） */}
+      {/* 3B. 1杯ずつ注文順モード（アレンジ・フード等用） */}
       {currentMode === "queue" && (
         <>
           {queueItems.length === 0 ? (
@@ -605,7 +645,7 @@ export default function BaristaView({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2 mt-2">
+                    <div className="flex items-center gap-2 mt-2 flex-wrap">
                       {item.temperature && (
                         <span
                           className={`text-xs font-black px-2 py-1 rounded shrink-0 ${
@@ -615,6 +655,11 @@ export default function BaristaView({
                           }`}
                         >
                           {item.temperature === "Hot" ? "HOT" : "ICE"}
+                        </span>
+                      )}
+                      {item.fromSetName && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-purple-100 text-purple-800 shrink-0">
+                          セット: {item.fromSetName}
                         </span>
                       )}
                       <span className="text-lg font-black text-zinc-900 leading-snug">
@@ -627,7 +672,7 @@ export default function BaristaView({
                     <span className="text-xs font-bold text-zinc-400">数量</span>
                     <span className="text-2xl font-black text-zinc-900 tnum">
                       {item.quantity}
-                      <span className="text-xs font-bold text-zinc-500 ml-1">杯</span>
+                      <span className="text-xs font-bold text-zinc-500 ml-1">杯/個</span>
                     </span>
                   </div>
                 </div>

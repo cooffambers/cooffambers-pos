@@ -4,7 +4,7 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import dynamic from "next/dynamic";
 import { collection, query, where, orderBy, onSnapshot, doc } from "firebase/firestore";
 import { db, ensureSignedIn } from "../lib/firebase";
-import { Mode, MenuItem, RawMenuItem, Order, CatDef, DEFAULT_CATEGORIES } from "../lib/types";
+import { Mode, MenuItem, RawMenuItem, Order, CatDef, DEFAULT_CATEGORIES, SetComponent } from "../lib/types";
 import { parseToNumber } from "../lib/utils";
 import { ToastProvider, useToast } from "../lib/toast";
 import { playOrderChime } from "../lib/sound";
@@ -23,6 +23,24 @@ function resolveBasePrice(item: { price: number; hotPrice?: number; icePrice?: n
   if (item.hotPrice != null && item.hotPrice > 0) return item.hotPrice;
   if (item.icePrice != null && item.icePrice > 0) return item.icePrice;
   return item.price;
+}
+
+function parseSetComponents(item: RawMenuItem): SetComponent[] {
+  if (Array.isArray(item.setComponents)) {
+    return item.setComponents
+      .filter((c): c is Record<string, unknown> => Boolean(c) && typeof c === "object")
+      .map((c) => ({
+        itemId: String(c.itemId ?? ""),
+        quantity: Number.isFinite(Number(c.quantity)) ? Number(c.quantity) : 0,
+      }))
+      .filter((c) => c.itemId !== "");
+  }
+  // 旧形式（setBeanIds + setCupsPerBean）からの後方互換変換
+  if (Array.isArray(item.setBeanIds)) {
+    const qty = Number.isFinite(Number(item.setCupsPerBean)) ? Number(item.setCupsPerBean) : 0;
+    return item.setBeanIds.map((id) => ({ itemId: String(id), quantity: qty }));
+  }
+  return [];
 }
 
 function OrderNotifier({ orders, isOrdersLoading, active, soundOn }: { orders: Order[]; isOrdersLoading: boolean; active: boolean; soundOn: boolean }) {
@@ -156,8 +174,7 @@ export default function App() {
           const icePrice = item.icePrice != null ? parseToNumber(String(item.icePrice)) : undefined;
           const hideInRegister = Boolean(item.hideInRegister);
           const isSet = Boolean(item.isSet);
-          const setCupsPerBean = item.setCupsPerBean != null ? Number(item.setCupsPerBean) : undefined;
-          const setBeanIds = Array.isArray(item.setBeanIds) ? item.setBeanIds.map(String) : undefined;
+          const setComponents = isSet ? parseSetComponents(item) : undefined;
           return {
             id: String(item.id),
             name: String(item.name),
@@ -170,8 +187,7 @@ export default function App() {
             ...(hideInRegister && { hideInRegister: true }),
             ...(isSet && {
               isSet: true,
-              setCupsPerBean: Number.isFinite(setCupsPerBean) ? setCupsPerBean : 0,
-              setBeanIds: setBeanIds ?? [],
+              setComponents: setComponents ?? [],
             }),
           };
         });

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { MenuItem, CatDef } from "../lib/types";
+import { MenuItem, CatDef, SetComponent } from "../lib/types";
 import { parseToNumber } from "../lib/utils";
 import { mutateMenu } from "../lib/menu";
 import { useToast } from "../lib/toast";
@@ -66,30 +66,55 @@ const Chevron = ({ up = false }: { up?: boolean }) => (
   </svg>
 );
 
+// 全カテゴリ横断＆アイテム別数量指定対応のセット設定パネル
 function SetConfigPanel({
   isSet,
   onToggleSet,
-  cupsPerBean,
-  onChangeCups,
-  selectedBeanIds,
-  onToggleBeanId,
+  components,
+  onChangeComponents,
   candidateItems,
+  categories,
 }: {
   isSet: boolean;
   onToggleSet: (v: boolean) => void;
-  cupsPerBean: string;
-  onChangeCups: (v: string) => void;
-  selectedBeanIds: string[];
-  onToggleBeanId: (id: string) => void;
+  components: SetComponent[];
+  onChangeComponents: (next: SetComponent[]) => void;
   candidateItems: MenuItem[];
+  categories: CatDef[];
 }) {
+  const toggleItem = (itemId: string) => {
+    const exists = components.some((c) => c.itemId === itemId);
+    if (exists) {
+      onChangeComponents(components.filter((c) => c.itemId !== itemId));
+    } else {
+      onChangeComponents([...components, { itemId, quantity: 1 }]);
+    }
+  };
+
+  const updateItemQty = (itemId: string, rawVal: string) => {
+    const num = Number(rawVal);
+    onChangeComponents(
+      components.map((c) =>
+        c.itemId === itemId ? { ...c, quantity: Number.isFinite(num) && num >= 0 ? num : 0 } : c
+      )
+    );
+  };
+
+  // カテゴリごとに候補をグループ化
+  const groupedCandidates = categories
+    .map((cat) => ({
+      categoryName: cat.name,
+      items: candidateItems.filter((m) => m.category === cat.name),
+    }))
+    .filter((g) => g.items.length > 0);
+
   return (
-    <div className="bg-white border border-stone-200 rounded-lg p-3 space-y-2.5">
+    <div className="bg-white border border-stone-200 rounded-lg p-3 space-y-3">
       <label className="flex items-center justify-between cursor-pointer">
         <div>
-          <span className="text-xs font-bold text-stone-800">セット商品として設定（飲み比べセット等）</span>
+          <span className="text-xs font-bold text-stone-800">セット商品として設定（飲み比べ・ドリンク＋フード等）</span>
           <p className="text-[11px] text-stone-400">
-            オンにすると、バリスタ画面で指定した豆（通常豆・セット専用豆）の必要杯数に自動合算されます。
+            オンにすると、選択した各アイテムの担当カテゴリタブ（バリスタ画面）へ設定した数量分だけ自動振り分けされます。
           </p>
         </div>
         <input
@@ -101,74 +126,109 @@ function SetConfigPanel({
       </label>
 
       {isSet && (
-        <div className="pt-2.5 border-t border-stone-100 space-y-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-stone-700">1セットあたりの各豆の消費杯数:</span>
-            <div className="flex items-center gap-1">
-              <input
-                type="number"
-                step="0.1"
-                min="0"
-                placeholder="例: 0.5"
-                value={cupsPerBean}
-                onChange={(e) => onChangeCups(e.target.value)}
-                className="w-20 px-2 py-1 border border-stone-300 rounded text-sm font-mono tnum focus:border-[#a8823f] focus:outline-none"
-              />
-              <span className="text-xs text-stone-500">杯 / 1豆</span>
-            </div>
-            <div className="flex gap-1">
-              {["0.5", "1", "0"].map((preset) => (
-                <button
-                  key={preset}
-                  type="button"
-                  onClick={() => onChangeCups(preset)}
-                  className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
-                    cupsPerBean === preset
-                      ? "bg-stone-800 text-white border-stone-800"
-                      : "bg-stone-50 text-stone-600 border-stone-200 hover:bg-stone-100"
-                  }`}
-                >
-                  {preset}杯
-                </button>
-              ))}
-            </div>
-          </div>
-
+        <div className="pt-2.5 border-t border-stone-100 space-y-3">
+          {/* 1. 全カテゴリから対象アイテムを選択 */}
           <div>
-            <div className="text-xs font-semibold text-stone-700 mb-1.5">
-              合算先の豆（複数選択可・{selectedBeanIds.length}件選択中）:
+            <div className="text-xs font-semibold text-stone-700 mb-2">
+              ① セットに含めるアイテムを選択（全カテゴリから複数選択可）:
             </div>
-            {candidateItems.length === 0 ? (
-              <p className="text-xs text-stone-400">
-                選択できる豆がありません。先に同カテゴリで単品商品または「セット専用豆」を登録してください。
-              </p>
+            {groupedCandidates.length === 0 ? (
+              <p className="text-xs text-stone-400">選択できる単品・専用アイテムがまだありません。</p>
             ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {candidateItems.map((bean) => {
-                  const checked = selectedBeanIds.includes(bean.id);
-                  return (
-                    <button
-                      key={bean.id}
-                      type="button"
-                      onClick={() => onToggleBeanId(bean.id)}
-                      className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors flex items-center gap-1 ${
-                        checked
-                          ? "bg-[#a8823f]/15 border-[#a8823f] text-stone-900 font-semibold"
-                          : "bg-stone-50 border-stone-200 text-stone-600 hover:bg-stone-100"
-                      }`}
-                    >
-                      <span>{checked ? "✓ " : ""}{bean.name}</span>
-                      {bean.hideInRegister && (
-                        <span className="text-[9px] px-1 py-0.2 rounded bg-purple-100 text-purple-700 font-bold">
-                          セット専用
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
+              <div className="space-y-2.5">
+                {groupedCandidates.map((group) => (
+                  <div key={group.categoryName} className="bg-stone-50/70 p-2 rounded-md border border-stone-100">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-stone-400 mb-1.5">
+                      {group.categoryName}
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {group.items.map((cand) => {
+                        const checked = components.some((c) => c.itemId === cand.id);
+                        return (
+                          <button
+                            key={cand.id}
+                            type="button"
+                            onClick={() => toggleItem(cand.id)}
+                            className={`px-2.5 py-1 rounded-md text-xs font-medium border transition-colors flex items-center gap-1 ${
+                              checked
+                                ? "bg-[#a8823f]/15 border-[#a8823f] text-stone-900 font-semibold"
+                                : "bg-white border-stone-200 text-stone-600 hover:bg-stone-100"
+                            }`}
+                          >
+                            <span>{checked ? "✓ " : ""}{cand.name}</span>
+                            {cand.hideInRegister && (
+                              <span className="text-[9px] px-1 rounded bg-purple-100 text-purple-700 font-bold">
+                                専用
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
             )}
           </div>
+
+          {/* 2. 選択されたアイテムごとに個別の消費数量を設定 */}
+          {components.length > 0 && (
+            <div className="pt-2 border-t border-stone-100 space-y-1.5">
+              <div className="text-xs font-semibold text-stone-700">
+                ② 1セットあたりの消費数量（アイテムごとに個別指定）:
+              </div>
+              <div className="space-y-1.5">
+                {components.map((comp) => {
+                  const target = candidateItems.find((m) => m.id === comp.itemId);
+                  return (
+                    <div
+                      key={comp.itemId}
+                      className="flex flex-wrap items-center justify-between gap-2 bg-stone-50 px-2.5 py-1.5 rounded border border-stone-200"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {target && (
+                          <span className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-stone-200 text-stone-600 shrink-0">
+                            {target.category}
+                          </span>
+                        )}
+                        <span className="text-xs font-semibold text-stone-800 truncate">
+                          {target?.name ?? comp.itemId}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <div className="flex gap-1">
+                          {[0.5, 1, 0].map((preset) => (
+                            <button
+                              key={preset}
+                              type="button"
+                              onClick={() => updateItemQty(comp.itemId, String(preset))}
+                              className={`px-2 py-0.5 text-[11px] font-mono rounded border ${
+                                comp.quantity === preset
+                                  ? "bg-stone-800 text-white border-stone-800"
+                                  : "bg-white text-stone-600 border-stone-200 hover:bg-stone-100"
+                              }`}
+                            >
+                              {preset}
+                            </button>
+                          ))}
+                        </div>
+                        <input
+                          type="number"
+                          step="0.1"
+                          min="0"
+                          value={comp.quantity}
+                          onChange={(e) => updateItemQty(comp.itemId, e.target.value)}
+                          className="w-16 px-2 py-0.5 border border-stone-300 rounded text-xs font-mono tnum bg-white text-right focus:border-[#a8823f] focus:outline-none"
+                        />
+                        <span className="text-[11px] text-stone-500">杯/個</span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -205,23 +265,22 @@ export default function SettingsView({
   const [newItemIcePrice, setNewItemIcePrice] = useState("");
   const [newItemStock, setNewItemStock] = useState("");
   const [newItemIsSet, setNewItemIsSet] = useState(false);
-  const [newItemSetCups, setNewItemSetCups] = useState("0.5");
-  const [newItemSetBeanIds, setNewItemSetBeanIds] = useState<string[]>([]);
+  const [newItemSetComponents, setNewItemSetComponents] = useState<SetComponent[]>([]);
 
-  // セット専用豆（レジ非表示）追加フォーム
-  const [newSetBeanName, setNewSetBeanName] = useState("");
-  const [newSetBeanCat, setNewSetBeanCat] = useState("");
+  // セット専用アイテム（レジ非表示・全カテゴリ対応）追加フォーム
+  const [newHiddenItemName, setNewHiddenItemName] = useState("");
+  const [newHiddenItemCat, setNewHiddenItemCat] = useState("");
 
   // メニュー行のインライン編集
   const [editId, setEditId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
+  const [editCategory, setEditCategory] = useState("");
   const [editPrice, setEditPrice] = useState("");
   const [editHotPrice, setEditHotPrice] = useState("");
   const [editIcePrice, setEditIcePrice] = useState("");
   const [editStock, setEditStock] = useState("");
   const [editIsSet, setEditIsSet] = useState(false);
-  const [editSetCups, setEditSetCups] = useState("0.5");
-  const [editSetBeanIds, setEditSetBeanIds] = useState<string[]>([]);
+  const [editSetComponents, setEditSetComponents] = useState<SetComponent[]>([]);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
   // カテゴリ
@@ -238,12 +297,12 @@ export default function SettingsView({
   const [confirmDelStoreId, setConfirmDelStoreId] = useState<string | null>(null);
 
   const itemCat = categories.some((c) => c.name === newItemCategory) ? newItemCategory : categories[0]?.name ?? "";
-  const setBeanCat = categories.some((c) => c.name === newSetBeanCat)
-    ? newSetBeanCat
-    : categories.find((c) => c.name.includes("ドリップ"))?.name ?? categories[0]?.name ?? "";
+  const hiddenItemCat = categories.some((c) => c.name === newHiddenItemCat)
+    ? newHiddenItemCat
+    : categories[0]?.name ?? "";
 
   const newItemNameInput = useJapaneseInput(setNewItemName);
-  const newSetBeanNameInput = useJapaneseInput(setNewSetBeanName);
+  const newHiddenItemNameInput = useJapaneseInput(setNewHiddenItemName);
   const newCatNameInput = useJapaneseInput(setNewCatName);
   const editNameInput = useJapaneseInput(setEditName);
   const editCatNameInput = useJapaneseInput(setEditCatName);
@@ -273,13 +332,12 @@ export default function SettingsView({
       showError("通常価格、またはHOT/ICEいずれかの価格を入力してください。");
       return;
     }
-    if (newItemIsSet && newItemSetBeanIds.length === 0) {
-      showError("セット商品の合算先となる豆を1つ以上選択してください。");
+    if (newItemIsSet && newItemSetComponents.length === 0) {
+      showError("セット商品に含めるアイテムを1つ以上選択してください。");
       return;
     }
     const price = resolvePrice(rawPrice, hotPrice, icePrice);
     const stock = newItemStock.trim() ? parseToNumber(newItemStock) : undefined;
-    const parsedSetCups = Number(newItemSetCups);
     run(() =>
       mutateMenu(menuKey, {
         type: "add",
@@ -294,8 +352,7 @@ export default function SettingsView({
           stock,
           ...(newItemIsSet && {
             isSet: true,
-            setCupsPerBean: Number.isFinite(parsedSetCups) && parsedSetCups >= 0 ? parsedSetCups : 0,
-            setBeanIds: newItemSetBeanIds,
+            setComponents: newItemSetComponents,
           }),
         },
       })
@@ -306,41 +363,40 @@ export default function SettingsView({
     setNewItemIcePrice("");
     setNewItemStock("");
     setNewItemIsSet(false);
-    setNewItemSetCups("0.5");
-    setNewItemSetBeanIds([]);
+    setNewItemSetComponents([]);
   };
 
-  // ---- セット専用豆（レジ非表示）追加 ----
-  const handleAddSetBean = (e: React.FormEvent) => {
+  // ---- セット専用アイテム（レジ非表示・全カテゴリ対応）追加 ----
+  const handleAddHiddenItem = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newSetBeanName.trim() || !setBeanCat) return;
+    if (!newHiddenItemName.trim() || !hiddenItemCat) return;
     run(async () => {
       await mutateMenu(menuKey, {
         type: "add",
         item: {
-          id: `setbean_${Date.now()}`,
-          name: newSetBeanName.trim(),
+          id: `setonly_${Date.now()}`,
+          name: newHiddenItemName.trim(),
           price: 0,
-          category: setBeanCat,
+          category: hiddenItemCat,
           soldOut: false,
           hideInRegister: true,
         },
       });
-      showToast(`セット専用豆「${newSetBeanName.trim()}」を追加しました（レジには表示されません）`);
+      showToast(`セット専用アイテム「${newHiddenItemName.trim()}」（${hiddenItemCat}）を追加しました`);
     });
-    setNewSetBeanName("");
+    setNewHiddenItemName("");
   };
 
   const startEdit = (item: MenuItem) => {
     setEditId(item.id);
     setEditName(item.name);
+    setEditCategory(item.category);
     setEditPrice(item.hotPrice != null || item.icePrice != null ? "" : String(item.price));
     setEditHotPrice(item.hotPrice != null ? String(item.hotPrice) : "");
     setEditIcePrice(item.icePrice != null ? String(item.icePrice) : "");
     setEditStock(item.stock != null ? String(item.stock) : "");
     setEditIsSet(Boolean(item.isSet));
-    setEditSetCups(item.setCupsPerBean != null ? String(item.setCupsPerBean) : "0.5");
-    setEditSetBeanIds(item.setBeanIds ?? []);
+    setEditSetComponents(item.setComponents ? item.setComponents.map((c) => ({ ...c })) : []);
     setConfirmDeleteId(null);
   };
 
@@ -357,25 +413,25 @@ export default function SettingsView({
       showError("通常価格、またはHOT/ICEいずれかの価格を入力してください。");
       return;
     }
-    if (editIsSet && editSetBeanIds.length === 0) {
-      showError("セット商品の合算先となる豆を1つ以上選択してください。");
+    if (editIsSet && editSetComponents.length === 0) {
+      showError("セット商品に含めるアイテムを1つ以上選択してください。");
       return;
     }
     const price = item.hideInRegister ? 0 : resolvePrice(rawPrice, hotPrice, icePrice);
-    const parsedSetCups = Number(editSetCups);
+    const nextCategory = categories.some((c) => c.name === editCategory) ? editCategory : item.category;
     run(() =>
       mutateMenu(menuKey, {
         type: "editItem",
         id: item.id,
         name: editName.trim(),
+        category: nextCategory,
         price,
         hotPrice,
         icePrice,
         stock,
         hideInRegister: item.hideInRegister,
         isSet: editIsSet,
-        setCupsPerBean: editIsSet ? (Number.isFinite(parsedSetCups) && parsedSetCups >= 0 ? parsedSetCups : 0) : undefined,
-        setBeanIds: editIsSet ? editSetBeanIds : undefined,
+        setComponents: editIsSet ? editSetComponents : undefined,
       })
     );
     setEditId(null);
@@ -421,8 +477,8 @@ export default function SettingsView({
 
   const currentStoreName = stores.find((st) => st.id === storeId)?.name ?? "メイン";
 
-  // 追加フォームで選択中カテゴリ内の単品＋セット専用豆候補
-  const newFormCandidateBeans = menuItems.filter((m) => m.category === itemCat && !m.isSet);
+  // 全カテゴリのセット以外の単品・専用アイテムが候補
+  const allNonSetCandidates = menuItems.filter((m) => !m.isSet);
 
   return (
     <div className="max-w-3xl mx-auto space-y-5">
@@ -613,16 +669,13 @@ export default function SettingsView({
         <div>
           <h2 className="text-sm font-semibold text-stone-800 mb-4 flex items-center gap-1.5">
             メニュー設定（通常商品・セット商品）
-            <InfoTip text="レジに表示される商品を追加・編集します。飲み比べセットなどのセット商品は、対象となる豆と1豆あたりの消費杯数（0.5杯など）を設定できます。" align="left" />
+            <InfoTip text="レジに表示される商品を追加・編集します。セット商品はカテゴリをまたいで構成アイテムと個別数量を設定できます。" align="left" />
           </h2>
           <form onSubmit={handleAddItem} className="flex flex-col gap-3 bg-stone-50 p-3.5 rounded-lg border border-stone-200">
             <div className="flex flex-col sm:flex-row gap-2.5">
               <select
                 value={itemCat}
-                onChange={(e) => {
-                  setNewItemCategory(e.target.value);
-                  setNewItemSetBeanIds([]);
-                }}
+                onChange={(e) => setNewItemCategory(e.target.value)}
                 className="w-full sm:w-1/3 px-2.5 py-2 border border-stone-300 rounded-md focus:border-[#a8823f] focus:outline-none text-sm bg-white font-medium"
               >
                 {categories.map((c) => (
@@ -645,31 +698,26 @@ export default function SettingsView({
             <SetConfigPanel
               isSet={newItemIsSet}
               onToggleSet={setNewItemIsSet}
-              cupsPerBean={newItemSetCups}
-              onChangeCups={setNewItemSetCups}
-              selectedBeanIds={newItemSetBeanIds}
-              onToggleBeanId={(beanId) =>
-                setNewItemSetBeanIds((prev) =>
-                  prev.includes(beanId) ? prev.filter((id) => id !== beanId) : [...prev, beanId]
-                )
-              }
-              candidateItems={newFormCandidateBeans}
+              components={newItemSetComponents}
+              onChangeComponents={setNewItemSetComponents}
+              candidateItems={allNonSetCandidates}
+              categories={categories}
             />
           </form>
         </div>
 
-        {/* セット専用豆（レジ非表示）追加フォーム */}
+        {/* セット専用アイテム（レジ非表示・全カテゴリ対応）追加フォーム */}
         <div className="bg-purple-50/60 border border-purple-200/80 rounded-lg p-3.5">
           <div className="flex items-center gap-1.5 mb-1">
-            <span className="text-xs font-bold text-purple-900">セット専用豆を追加（レジには表示されません）</span>
+            <span className="text-xs font-bold text-purple-900">セット専用アイテムを追加（レジには表示されません）</span>
           </div>
           <p className="text-[11px] text-purple-700/80 mb-2.5">
-            単品販売しない飲み比べ専用のコーヒー豆を登録できます。登録後、上のセット商品の編集画面で合算先として選択できます。
+            単品販売しない飲み比べ専用のコーヒー豆や、セット専用のミニお菓子・アレンジ等を登録できます。選んだカテゴリのバリスタ画面へ指示が飛びます。
           </p>
-          <form onSubmit={handleAddSetBean} className="flex flex-col sm:flex-row gap-2">
+          <form onSubmit={handleAddHiddenItem} className="flex flex-col sm:flex-row gap-2">
             <select
-              value={setBeanCat}
-              onChange={(e) => setNewSetBeanCat(e.target.value)}
+              value={hiddenItemCat}
+              onChange={(e) => setNewHiddenItemCat(e.target.value)}
               className="w-full sm:w-1/3 px-2.5 py-2 border border-purple-200 rounded-md focus:border-purple-500 focus:outline-none text-sm bg-white font-medium"
             >
               {categories.map((c) => (
@@ -678,35 +726,34 @@ export default function SettingsView({
             </select>
             <input
               type="text"
-              placeholder="豆の名前（例：飲み比べ用 Kenya AA）"
-              value={newSetBeanName}
-              {...newSetBeanNameInput}
+              placeholder="名前（例：飲み比べ用 Kenya / ミニフィナンシェ）"
+              value={newHiddenItemName}
+              {...newHiddenItemNameInput}
               className="flex-1 px-2.5 py-2 border border-purple-200 rounded-md focus:border-purple-500 focus:outline-none text-sm bg-white"
             />
             <button
               type="submit"
-              disabled={isSaving || !newSetBeanName.trim()}
+              disabled={isSaving || !newHiddenItemName.trim()}
               className="bg-purple-800 hover:bg-purple-900 text-white font-medium px-4 py-2 rounded-lg text-sm whitespace-nowrap shrink-0 transition-colors disabled:bg-stone-200 disabled:text-stone-400"
             >
-              専用豆を追加
+              専用アイテム追加
             </button>
           </form>
         </div>
 
         {/* 登録済み一覧 */}
         <div className="space-y-3">
-          <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-stone-400">登録メニュー・専用豆（{menuItems.length}）</h3>
+          <h3 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-stone-400">登録メニュー・専用アイテム（{menuItems.length}）</h3>
           {menuItems.length === 0 ? (
             <p className="text-sm text-stone-400 py-6 text-center border border-dashed border-stone-200 rounded-lg">メニューが登録されていません。</p>
           ) : (
             <div className="grid grid-cols-1 gap-1.5">
               {menuItems.map((item, idx) => {
-                const editCandidateBeans = menuItems.filter(
-                  (m) => m.category === item.category && !m.isSet && m.id !== item.id
-                );
-                const resolvedBeanNames = (item.setBeanIds ?? [])
-                  .map((id) => menuItems.find((m) => m.id === id)?.name)
-                  .filter(Boolean);
+                const editCandidates = menuItems.filter((m) => !m.isSet && m.id !== item.id);
+                const resolvedComponents = (item.setComponents ?? []).map((comp) => {
+                  const target = menuItems.find((m) => m.id === comp.itemId);
+                  return `${target?.name ?? comp.itemId}×${comp.quantity}`;
+                });
 
                 return (
                   <div
@@ -724,11 +771,25 @@ export default function SettingsView({
                         <button onClick={() => run(() => mutateMenu(menuKey, { type: "moveItem", id: item.id, dir: -1 }))} disabled={isSaving || idx === 0} className="text-stone-400 hover:text-stone-700 disabled:opacity-20 disabled:hover:text-stone-400 h-3 flex items-center"><Chevron up /></button>
                         <button onClick={() => run(() => mutateMenu(menuKey, { type: "moveItem", id: item.id, dir: 1 }))} disabled={isSaving || idx === menuItems.length - 1} className="text-stone-400 hover:text-stone-700 disabled:opacity-20 disabled:hover:text-stone-400 h-3 flex items-center"><Chevron /></button>
                       </div>
-                      <span className="text-[10px] uppercase tracking-wider bg-stone-100 px-2 py-0.5 rounded text-stone-500 font-semibold shrink-0 mt-0.5">{item.category}</span>
+
+                      {editId !== item.id && (
+                        <span className="text-[10px] uppercase tracking-wider bg-stone-100 px-2 py-0.5 rounded text-stone-500 font-semibold shrink-0 mt-0.5">{item.category}</span>
+                      )}
 
                       {editId === item.id ? (
                         <div className="flex flex-col gap-2 min-w-0 flex-1">
-                          <input value={editName} {...editNameInput} className="min-w-0 px-2 py-1 border border-stone-300 rounded text-sm focus:border-[#a8823f] focus:outline-none" />
+                          <div className="flex flex-col sm:flex-row gap-2">
+                            <select
+                              value={editCategory}
+                              onChange={(e) => setEditCategory(e.target.value)}
+                              className="w-full sm:w-1/3 px-2 py-1 border border-stone-300 rounded text-sm bg-white font-medium focus:border-[#a8823f] focus:outline-none"
+                            >
+                              {categories.map((c) => (
+                                <option key={c.id} value={c.name}>{c.name}</option>
+                              ))}
+                            </select>
+                            <input value={editName} {...editNameInput} className="flex-1 min-w-0 px-2 py-1 border border-stone-300 rounded text-sm focus:border-[#a8823f] focus:outline-none" />
+                          </div>
                           {!item.hideInRegister && (
                             <>
                               <div className="flex flex-wrap gap-2 items-center">
@@ -740,15 +801,10 @@ export default function SettingsView({
                               <SetConfigPanel
                                 isSet={editIsSet}
                                 onToggleSet={setEditIsSet}
-                                cupsPerBean={editSetCups}
-                                onChangeCups={setEditSetCups}
-                                selectedBeanIds={editSetBeanIds}
-                                onToggleBeanId={(beanId) =>
-                                  setEditSetBeanIds((prev) =>
-                                    prev.includes(beanId) ? prev.filter((b) => b !== beanId) : [...prev, beanId]
-                                  )
-                                }
-                                candidateItems={editCandidateBeans}
+                                components={editSetComponents}
+                                onChangeComponents={setEditSetComponents}
+                                candidateItems={editCandidates}
+                                categories={categories}
                               />
                             </>
                           )}
@@ -779,13 +835,13 @@ export default function SettingsView({
                             )}
                             {item.isSet && (
                               <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800">
-                                セット（各{item.setCupsPerBean ?? 0}杯）
+                                セット商品
                               </span>
                             )}
                           </div>
-                          {item.isSet && resolvedBeanNames.length > 0 && (
+                          {item.isSet && resolvedComponents.length > 0 && (
                             <div className="text-[11px] text-stone-400 mt-0.5 truncate">
-                              対象豆: {resolvedBeanNames.join(" / ")}
+                              構成: {resolvedComponents.join(" / ")}
                             </div>
                           )}
                         </div>

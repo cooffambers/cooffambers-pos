@@ -13,6 +13,11 @@ export const DEFAULT_CATEGORIES: CatDef[] = [
   { id: "other", name: "その他", hasTemp: false },
 ];
 
+export interface SetComponent {
+  itemId: string;
+  quantity: number; // 1セットあたりの消費数（例: 0.5, 1, 0）
+}
+
 export interface MenuItem {
   id: string;
   name: string;
@@ -22,12 +27,14 @@ export interface MenuItem {
   hotPrice?: number;
   icePrice?: number;
   stock?: number;
-  // レジ非表示（飲み比べセット専用の豆など）
+  // レジ非表示（セット専用アイテム：飲み比べ用豆・ミニお菓子等）
   hideInRegister?: boolean;
-  // セット商品設定（飲み比べセット等）
+  // セット商品設定
   isSet?: boolean;
-  setCupsPerBean?: number; // 1セットあたりの各豆の消費杯数（例: 0.5, 1, 0）
-  setBeanIds?: string[];   // 展開先の対象豆IDリスト
+  setComponents?: SetComponent[];
+  // 旧形式との互換用
+  setCupsPerBean?: number;
+  setBeanIds?: string[];
 }
 
 export interface RawMenuItem {
@@ -41,6 +48,7 @@ export interface RawMenuItem {
   stock?: unknown;
   hideInRegister?: unknown;
   isSet?: unknown;
+  setComponents?: unknown;
   setCupsPerBean?: unknown;
   setBeanIds?: unknown;
 }

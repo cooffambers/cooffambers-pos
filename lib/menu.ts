@@ -1,6 +1,6 @@
 import { doc, runTransaction, serverTimestamp } from "firebase/firestore";
 import { db } from "./firebase";
-import { CatDef, DEFAULT_CATEGORIES, MenuItem, CartItem } from "./types";
+import { CatDef, DEFAULT_CATEGORIES, MenuItem, CartItem, SetComponent } from "./types";
 import { menuDocId, orderStoreId } from "./stores";
 import { baseItemId } from "./utils";
 
@@ -10,14 +10,14 @@ export type MenuMutation =
       type: "editItem";
       id: string;
       name: string;
+      category?: string;
       price: number;
       hotPrice?: number;
       icePrice?: number;
       stock?: number;
       hideInRegister?: boolean;
       isSet?: boolean;
-      setCupsPerBean?: number;
-      setBeanIds?: string[];
+      setComponents?: SetComponent[];
     }
   | { type: "delete"; id: string }
   | { type: "toggleSoldOut"; id: string; value: boolean }
@@ -45,8 +45,13 @@ function sanitizeMenuItem(item: MenuItem): Record<string, unknown> {
   if (item.hideInRegister) clean.hideInRegister = true;
   if (item.isSet) {
     clean.isSet = true;
-    clean.setCupsPerBean = item.setCupsPerBean ?? 0;
-    clean.setBeanIds = Array.isArray(item.setBeanIds) ? item.setBeanIds : [];
+    const comps = Array.isArray(item.setComponents)
+      ? item.setComponents.map((c) => ({
+          itemId: String(c.itemId),
+          quantity: Number.isFinite(c.quantity) && c.quantity >= 0 ? c.quantity : 0,
+        }))
+      : [];
+    clean.setComponents = comps;
   }
   return clean;
 }
@@ -76,14 +81,16 @@ export async function mutateMenu(menuKey: string, action: MenuMutation): Promise
           const updated: MenuItem = {
             ...items[idx],
             name: action.name,
+            category: action.category ?? items[idx].category,
             price: action.price,
             hotPrice: action.hotPrice,
             icePrice: action.icePrice,
             stock: action.stock,
             hideInRegister: action.hideInRegister ?? items[idx].hideInRegister,
             isSet: action.isSet,
-            setCupsPerBean: action.setCupsPerBean,
-            setBeanIds: action.setBeanIds,
+            setComponents: action.setComponents,
+            setBeanIds: undefined,
+            setCupsPerBean: undefined,
           };
           items[idx] = sanitizeMenuItem(updated) as unknown as MenuItem;
         }
