@@ -18,6 +18,14 @@ export interface SetComponent {
   quantity: number; // 1セットあたりの消費数（例: 0.5, 1, 0）
 }
 
+export interface EventDef {
+  id: string;
+  title: string;
+  subtitle?: string; // 開催日程メモ・場所など（例: 11/1〜11/3 模擬店）
+  createdAt?: number;
+  isLegacy?: boolean; // 旧日付ベースデータの互換表示用
+}
+
 export interface MenuItem {
   id: string;
   name: string;
@@ -71,6 +79,7 @@ export interface Order {
   totalPrice: number;
   status: "pending" | "completed" | "cancelled";
   date: string;
+  eventId?: string;
   store?: string;
   ticketNumber?: string | null;
   handedAtRegister?: boolean;

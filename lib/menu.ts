@@ -1,7 +1,7 @@
 import { doc, runTransaction, serverTimestamp } from "firebase/firestore";
 import { db } from "./firebase";
-import { CatDef, DEFAULT_CATEGORIES, MenuItem, CartItem, SetComponent } from "./types";
-import { menuDocId, orderStoreId } from "./stores";
+import { CatDef, DEFAULT_CATEGORIES, MenuItem, CartItem, SetComponent, EventDef } from "./types";
+import { orderEventKey } from "./stores";
 import { baseItemId } from "./utils";
 
 export type MenuMutation =
@@ -31,7 +31,7 @@ export type MenuMutation =
   | { type: "toggleTicket"; value: boolean }
   | { type: "toggleAvgTime"; value: boolean };
 
-function sanitizeMenuItem(item: MenuItem): Record<string, unknown> {
+export function sanitizeMenuItem(item: MenuItem): Record<string, unknown> {
   const clean: Record<string, unknown> = {
     id: item.id,
     name: item.name,
@@ -50,10 +50,78 @@ function sanitizeMenuItem(item: MenuItem): Record<string, unknown> {
           itemId: String(c.itemId),
           quantity: Number.isFinite(c.quantity) && c.quantity >= 0 ? c.quantity : 0,
         }))
+      : Array.isArray(item.setBeanIds)
+      ? item.setBeanIds.map((id) => ({
+          itemId: String(id),
+          quantity: Number.isFinite(Number(item.setCupsPerBean)) ? Number(item.setCupsPerBean) : 0,
+        }))
       : [];
     clean.setComponents = comps;
   }
   return clean;
+}
+
+// 新規出店を作成し、必要に応じて既存の出店からメニュー・カテゴリ設定をコピーする
+export async function createEventWithMenu(params: {
+  title: string;
+  subtitle?: string;
+  copyFromMenuKey?: string;
+}): Promise<EventDef> {
+  const newEvent: EventDef = {
+    id: `evt_${Date.now()}`,
+    title: params.title.trim(),
+    ...(params.subtitle?.trim() ? { subtitle: params.subtitle.trim() } : {}),
+    createdAt: Date.now(),
+  };
+
+  const eventsRef = doc(db, "config", "events");
+  const newMenuRef = doc(db, "menus", newEvent.id);
+  const srcMenuRef = params.copyFromMenuKey ? doc(db, "menus", params.copyFromMenuKey) : null;
+
+  await runTransaction(db, async (tx) => {
+    const eventsSnap = await tx.get(eventsRef);
+    const srcSnap = srcMenuRef ? await tx.get(srcMenuRef) : null;
+
+    const existing: EventDef[] =
+      eventsSnap.exists() && Array.isArray(eventsSnap.data().events)
+        ? [...(eventsSnap.data().events as EventDef[])]
+        : [];
+    existing.unshift(newEvent);
+
+    tx.set(eventsRef, { events: existing }, { merge: true });
+
+    if (srcSnap && srcSnap.exists()) {
+      const srcData = srcSnap.data();
+      const copiedItems = Array.isArray(srcData.items)
+        ? (srcData.items as MenuItem[]).map((it) =>
+            sanitizeMenuItem({
+              ...it,
+              soldOut: false, // 新規出店では売り切れ状態をリセット
+            })
+          )
+        : [];
+      const copiedCats =
+        Array.isArray(srcData.categories) && srcData.categories.length > 0
+          ? srcData.categories
+          : DEFAULT_CATEGORIES;
+
+      tx.set(newMenuRef, {
+        items: copiedItems,
+        categories: copiedCats,
+        useTicket: Boolean(srcData.useTicket),
+        showAvgTime: Boolean(srcData.showAvgTime),
+      });
+    } else {
+      tx.set(newMenuRef, {
+        items: [],
+        categories: DEFAULT_CATEGORIES,
+        useTicket: false,
+        showAvgTime: false,
+      });
+    }
+  });
+
+  return newEvent;
 }
 
 export async function mutateMenu(menuKey: string, action: MenuMutation): Promise<void> {
@@ -205,16 +273,14 @@ export async function cancelOrderWithRestock(orderId: string): Promise<number> {
     const orderData = orderSnap.data();
     if (orderData.status === "cancelled") return 0;
 
-    const dateStr = String(orderData.date || "");
-    const storeId = orderStoreId(orderData as { store?: string });
-    const mKey = menuDocId(dateStr, storeId);
+    const mKey = orderEventKey(orderData as { eventId?: string; date?: string; store?: string });
     const menuRef = doc(db, "menus", mKey);
-    const menuSnap = await tx.get(menuRef);
+    const menuSnap = mKey ? await tx.get(menuRef) : null;
 
     let restockedQty = 0;
     const orderItems = Array.isArray(orderData.items) ? (orderData.items as CartItem[]) : [];
 
-    if (menuSnap.exists() && dateStr) {
+    if (menuSnap && menuSnap.exists() && mKey) {
       const mData = menuSnap.data();
       const menuItems: MenuItem[] = Array.isArray(mData.items) ? [...mData.items] : [];
       let menuChanged = false;
@@ -284,11 +350,9 @@ export async function updateOrderWithStockAdjust(
     });
 
     let adjustedKinds = 0;
-    const dateStr = String(orderData.date || "");
-    const storeId = orderStoreId(orderData as { store?: string });
+    const mKey = orderEventKey(orderData as { eventId?: string; date?: string; store?: string });
 
-    if (Object.keys(deltas).length > 0 && dateStr) {
-      const mKey = menuDocId(dateStr, storeId);
+    if (Object.keys(deltas).length > 0 && mKey) {
       const menuRef = doc(db, "menus", mKey);
       const menuSnap = await tx.get(menuRef);
 

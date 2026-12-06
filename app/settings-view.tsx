@@ -1,12 +1,12 @@
 "use client";
 
 import { useState, useRef } from "react";
-import { MenuItem, CatDef, SetComponent } from "../lib/types";
+import { MenuItem, CatDef, SetComponent, EventDef } from "../lib/types";
 import { parseToNumber } from "../lib/utils";
 import { mutateMenu } from "../lib/menu";
+import { mutateEvents, StoreDef } from "../lib/stores";
 import { useToast } from "../lib/toast";
 import { InfoTip } from "../lib/info";
-import { StoreDef, MAIN_STORE_ID, mutateStores } from "../lib/stores";
 
 function resolvePrice(price: number, hotPrice?: number, icePrice?: number): number {
   if (price > 0) return price;
@@ -66,7 +66,6 @@ const Chevron = ({ up = false }: { up?: boolean }) => (
   </svg>
 );
 
-// 全カテゴリ横断＆アイテム別数量指定対応のセット設定パネル
 function SetConfigPanel({
   isSet,
   onToggleSet,
@@ -100,7 +99,6 @@ function SetConfigPanel({
     );
   };
 
-  // カテゴリごとに候補をグループ化
   const groupedCandidates = categories
     .map((cat) => ({
       categoryName: cat.name,
@@ -127,7 +125,6 @@ function SetConfigPanel({
 
       {isSet && (
         <div className="pt-2.5 border-t border-stone-100 space-y-3">
-          {/* 1. 全カテゴリから対象アイテムを選択 */}
           <div>
             <div className="text-xs font-semibold text-stone-700 mb-2">
               ① セットに含めるアイテムを選択（全カテゴリから複数選択可）:
@@ -171,7 +168,6 @@ function SetConfigPanel({
             )}
           </div>
 
-          {/* 2. 選択されたアイテムごとに個別の消費数量を設定 */}
           {components.length > 0 && (
             <div className="pt-2 border-t border-stone-100 space-y-1.5">
               <div className="text-xs font-semibold text-stone-700">
@@ -237,25 +233,32 @@ function SetConfigPanel({
 
 export default function SettingsView({
   menuKey,
-  stores,
-  storeId,
-  onChangeStore,
   menuItems,
   categories,
   useTicket,
   showAvgTime,
+  currentEvent,
+  onEventDeleted,
 }: {
   menuKey: string;
-  stores: StoreDef[];
-  storeId: string;
-  onChangeStore: (id: string) => void;
+  stores?: StoreDef[];
+  storeId?: string;
+  onChangeStore?: (id: string) => void;
   menuItems: MenuItem[];
   categories: CatDef[];
   useTicket: boolean;
   showAvgTime: boolean;
+  currentEvent?: EventDef;
+  onEventDeleted?: () => void;
 }) {
   const { showError, showToast } = useToast();
   const [isSaving, setIsSaving] = useState(false);
+
+  // 出店タイトル編集
+  const [editingEventTitle, setEditingEventTitle] = useState(false);
+  const [eventTitleVal, setEventTitleVal] = useState("");
+  const [eventSubVal, setEventSubVal] = useState("");
+  const [confirmDelEvent, setConfirmDelEvent] = useState(false);
 
   // 通常メニュー追加フォーム
   const [newItemName, setNewItemName] = useState("");
@@ -290,24 +293,18 @@ export default function SettingsView({
   const [editCatName, setEditCatName] = useState("");
   const [confirmDelCatId, setConfirmDelCatId] = useState<string | null>(null);
 
-  // 店舗
-  const [newStoreName, setNewStoreName] = useState("");
-  const [editStoreId, setEditStoreId] = useState<string | null>(null);
-  const [editStoreName, setEditStoreName] = useState("");
-  const [confirmDelStoreId, setConfirmDelStoreId] = useState<string | null>(null);
-
   const itemCat = categories.some((c) => c.name === newItemCategory) ? newItemCategory : categories[0]?.name ?? "";
   const hiddenItemCat = categories.some((c) => c.name === newHiddenItemCat)
     ? newHiddenItemCat
     : categories[0]?.name ?? "";
 
+  const eventTitleInput = useJapaneseInput(setEventTitleVal);
+  const eventSubInput = useJapaneseInput(setEventSubVal);
   const newItemNameInput = useJapaneseInput(setNewItemName);
   const newHiddenItemNameInput = useJapaneseInput(setNewHiddenItemName);
   const newCatNameInput = useJapaneseInput(setNewCatName);
   const editNameInput = useJapaneseInput(setEditName);
   const editCatNameInput = useJapaneseInput(setEditCatName);
-  const newStoreNameInput = useJapaneseInput(setNewStoreName);
-  const editStoreNameInput = useJapaneseInput(setEditStoreName);
 
   const run = async (fn: () => Promise<void>) => {
     setIsSaving(true);
@@ -319,6 +316,31 @@ export default function SettingsView({
     } finally {
       setIsSaving(false);
     }
+  };
+
+  // ---- 出店タイトル保存・削除 ----
+  const handleSaveEventInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentEvent || currentEvent.isLegacy || !eventTitleVal.trim()) return;
+    await run(async () => {
+      await mutateEvents({
+        type: "rename",
+        id: currentEvent.id,
+        title: eventTitleVal.trim(),
+        subtitle: eventSubVal.trim(),
+      });
+      showToast("出店タイトルを更新しました");
+      setEditingEventTitle(false);
+    });
+  };
+
+  const handleDeleteEvent = async () => {
+    if (!currentEvent || currentEvent.isLegacy) return;
+    await run(async () => {
+      await mutateEvents({ type: "delete", id: currentEvent.id });
+      showToast("出店を一覧から削除しました");
+      onEventDeleted?.();
+    });
   };
 
   // ---- 通常メニュー追加 ----
@@ -456,95 +478,102 @@ export default function SettingsView({
     setEditCatId(null);
   };
 
-  // ---- 店舗 ----
-  const handleAddStore = (e: React.FormEvent) => {
-    e.preventDefault();
-    const name = newStoreName.trim();
-    if (!name) return;
-    if (stores.some((st) => st.name === name)) {
-      showError("同じ名前の店舗が既にあります。");
-      return;
-    }
-    run(() => mutateStores({ type: "add", name }));
-    setNewStoreName("");
-  };
-  const saveStoreName = (id: string) => {
-    const name = editStoreName.trim();
-    if (!name) return;
-    run(() => mutateStores({ type: "rename", id, name }));
-    setEditStoreId(null);
-  };
-
-  const currentStoreName = stores.find((st) => st.id === storeId)?.name ?? "メイン";
-
-  // 全カテゴリのセット以外の単品・専用アイテムが候補
   const allNonSetCandidates = menuItems.filter((m) => !m.isSet);
 
   return (
     <div className="max-w-3xl mx-auto space-y-5">
-      {/* 店舗設定 */}
-      <div className="bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-6">
-        <h2 className="text-sm font-semibold text-stone-800 mb-1 flex items-center gap-1.5">
-          店舗（出店場所）
-          <InfoTip text="学祭の「模擬店」と「教室」のように、同じ日に複数の場所で出店するときに使います。メニュー・在庫・注文・整理番号・売上は店舗ごとに別々です。" align="left" />
-        </h2>
-        <p className="text-xs text-stone-500 mb-4">
-          この端末で操作中：<span className="font-semibold text-stone-800">{currentStoreName}</span>
-        </p>
-
-        <form onSubmit={handleAddStore} className="flex flex-col sm:flex-row gap-2.5 mb-5 bg-stone-50 p-3.5 rounded-lg border border-stone-200">
-          <input
-            type="text"
-            placeholder="新しい店舗名（例：教室）"
-            value={newStoreName}
-            {...newStoreNameInput}
-            className="flex-1 px-2.5 py-2 border border-stone-300 rounded-md focus:border-[#a8823f] focus:outline-none text-sm"
-          />
-          <button type="submit" disabled={isSaving || !newStoreName.trim()} className="bg-stone-900 hover:bg-stone-800 text-white font-medium px-5 py-2 rounded-lg text-sm whitespace-nowrap shrink-0 transition-colors disabled:bg-stone-200 disabled:text-stone-400">
-            店舗追加
-          </button>
-        </form>
-
-        <div className="grid grid-cols-1 gap-1.5">
-          {stores.map((st) => (
-            <div key={st.id} className={`flex justify-between items-center px-3.5 py-2.5 border rounded-lg gap-2 ${st.id === storeId ? "border-[#a8823f] bg-[#a8823f]/5" : "border-stone-200"}`}>
-              <div className="flex items-center gap-2 min-w-0 flex-1">
-                {editStoreId === st.id ? (
-                  <input
-                    value={editStoreName}
-                    {...editStoreNameInput}
-                    onKeyDown={(e) => e.key === "Enter" && saveStoreName(st.id)}
-                    autoFocus
-                    className="flex-1 min-w-0 px-2 py-1 border border-stone-300 rounded text-sm focus:border-[#a8823f] focus:outline-none"
-                  />
-                ) : (
-                  <span className="text-sm font-medium text-stone-800 truncate">{st.name}</span>
-                )}
-                {st.id === storeId && editStoreId !== st.id && <span className="text-[10px] font-semibold text-[#a8823f] shrink-0">操作中</span>}
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                {editStoreId === st.id ? (
-                  <>
-                    <button onClick={() => saveStoreName(st.id)} disabled={isSaving} className="bg-stone-900 text-white font-medium text-[10px] px-2.5 py-1 rounded hover:bg-stone-800 disabled:opacity-50">保存</button>
-                    <button onClick={() => setEditStoreId(null)} className="bg-white text-stone-500 border border-stone-200 font-medium text-[10px] px-2.5 py-1 rounded hover:bg-stone-50">取消</button>
-                  </>
-                ) : confirmDelStoreId === st.id ? (
-                  <>
-                    <button onClick={() => { run(() => mutateStores({ type: "delete", id: st.id })); setConfirmDelStoreId(null); }} disabled={isSaving} className="bg-red-600 text-white font-medium text-[10px] px-2 py-1 rounded hover:bg-red-700 disabled:opacity-40">削除</button>
-                    <button onClick={() => setConfirmDelStoreId(null)} className="bg-white text-stone-500 border border-stone-200 font-medium text-[10px] px-2 py-1 rounded hover:bg-stone-50">戻る</button>
-                  </>
-                ) : (
-                  <>
-                    {st.id !== storeId && <button onClick={() => onChangeStore(st.id)} className="text-[#a8823f] hover:text-[#8a6a30] text-xs font-semibold">この店舗にする</button>}
-                    <button onClick={() => { setEditStoreId(st.id); setEditStoreName(st.name); }} className="text-stone-400 hover:text-stone-700 text-xs font-medium">改名</button>
-                    {st.id !== MAIN_STORE_ID && <button onClick={() => setConfirmDelStoreId(st.id)} className="text-stone-400 hover:text-red-600 text-xs font-medium">削除</button>}
-                  </>
-                )}
-              </div>
+      {/* 出店プロジェクト設定 */}
+      {currentEvent && !currentEvent.isLegacy && (
+        <div className="bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-6">
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold text-stone-800">出店タイトル・設定</h2>
+              <p className="text-base font-black text-stone-900 mt-1">{currentEvent.title}</p>
+              {currentEvent.subtitle && (
+                <p className="text-xs text-stone-500 mt-0.5">{currentEvent.subtitle}</p>
+              )}
             </div>
-          ))}
+
+            {!editingEventTitle && (
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => {
+                    setEditingEventTitle(true);
+                    setEventTitleVal(currentEvent.title);
+                    setEventSubVal(currentEvent.subtitle ?? "");
+                    setConfirmDelEvent(false);
+                  }}
+                  className="text-xs font-bold px-3 py-1.5 rounded-lg border border-stone-200 text-stone-700 hover:bg-stone-50"
+                >
+                  タイトル編集
+                </button>
+                {confirmDelEvent ? (
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={handleDeleteEvent}
+                      disabled={isSaving}
+                      className="text-xs font-bold px-2.5 py-1.5 rounded-lg bg-red-600 text-white hover:bg-red-700"
+                    >
+                      一覧から削除
+                    </button>
+                    <button
+                      onClick={() => setConfirmDelEvent(false)}
+                      className="text-xs font-bold px-2 py-1.5 rounded-lg border border-stone-200 text-stone-500"
+                    >
+                      戻す
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    onClick={() => setConfirmDelEvent(true)}
+                    className="text-xs font-medium text-stone-400 hover:text-red-600 px-2 py-1.5"
+                  >
+                    削除
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {editingEventTitle && (
+            <form onSubmit={handleSaveEventInfo} className="mt-4 pt-4 border-t border-stone-100 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  placeholder="出店タイトル"
+                  value={eventTitleVal}
+                  {...eventTitleInput}
+                  required
+                  className="px-3 py-2 border border-stone-300 rounded-lg text-sm focus:border-stone-900 focus:outline-none"
+                />
+                <input
+                  type="text"
+                  placeholder="日程・場所メモ（任意）"
+                  value={eventSubVal}
+                  {...eventSubInput}
+                  className="px-3 py-2 border border-stone-300 rounded-lg text-sm focus:border-stone-900 focus:outline-none"
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingEventTitle(false)}
+                  className="px-3 py-1.5 rounded-lg border border-stone-200 text-xs font-bold text-stone-600"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSaving || !eventTitleVal.trim()}
+                  className="px-4 py-1.5 rounded-lg bg-stone-900 text-white text-xs font-bold hover:bg-stone-800"
+                >
+                  保存
+                </button>
+              </div>
+            </form>
+          )}
         </div>
-      </div>
+      )}
 
       {/* トグル系 */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
@@ -581,7 +610,7 @@ export default function SettingsView({
       <div className="bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-6">
         <h2 className="text-sm font-semibold text-stone-800 mb-1 flex items-center gap-1.5">
           カテゴリ設定
-          <InfoTip text="「HOT / ICE」をオンにしたカテゴリの商品は、レジで温度を選べます。既存の「ドリンク」を「ドリップ」に改名すると、登録済み商品の紐づけを保ったまま移行できます。" align="left" />
+          <InfoTip text="「HOT / ICE」をオンにしたカテゴリの商品は、レジで温度を選べます。" align="left" />
         </h2>
         <p className="text-xs text-stone-500 mb-4">
           「ドリップ」「アレンジドリンク」など、温度選択が必要なカテゴリは右側の「HOT / ICE」をオンにしてください。
