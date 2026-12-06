@@ -154,6 +154,7 @@ export default function App() {
           const parsedPrice = parseToNumber(String(item.price ?? 0));
           const hotPrice = item.hotPrice != null ? parseToNumber(String(item.hotPrice)) : undefined;
           const icePrice = item.icePrice != null ? parseToNumber(String(item.icePrice)) : undefined;
+          const hideInRegister = Boolean(item.hideInRegister);
           const isSet = Boolean(item.isSet);
           const setCupsPerBean = item.setCupsPerBean != null ? Number(item.setCupsPerBean) : undefined;
           const setBeanIds = Array.isArray(item.setBeanIds) ? item.setBeanIds.map(String) : undefined;
@@ -166,6 +167,7 @@ export default function App() {
             ...(hotPrice != null && { hotPrice }),
             ...(icePrice != null && { icePrice }),
             ...(item.stock != null && { stock: parseToNumber(String(item.stock)) }),
+            ...(hideInRegister && { hideInRegister: true }),
             ...(isSet && {
               isSet: true,
               setCupsPerBean: Number.isFinite(setCupsPerBean) ? setCupsPerBean : 0,
@@ -380,7 +382,7 @@ export default function App() {
               selectedDate={selectedDate}
               storeId={storeId}
               menuKey={menuKey}
-              menuItems={menuItems}
+              menuItems={menuItems.filter((m) => !m.hideInRegister)}
               categories={categories}
               isMenuLoading={isMenuLoading}
               useTicket={useTicket}

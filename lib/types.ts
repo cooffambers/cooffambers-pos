@@ -22,6 +22,8 @@ export interface MenuItem {
   hotPrice?: number;
   icePrice?: number;
   stock?: number;
+  // レジ非表示（飲み比べセット専用の豆など）
+  hideInRegister?: boolean;
   // セット商品設定（飲み比べセット等）
   isSet?: boolean;
   setCupsPerBean?: number; // 1セットあたりの各豆の消費杯数（例: 0.5, 1, 0）
@@ -37,6 +39,7 @@ export interface RawMenuItem {
   hotPrice?: unknown;
   icePrice?: unknown;
   stock?: unknown;
+  hideInRegister?: unknown;
   isSet?: unknown;
   setCupsPerBean?: unknown;
   setBeanIds?: unknown;

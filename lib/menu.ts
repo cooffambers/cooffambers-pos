@@ -14,6 +14,7 @@ export type MenuMutation =
       hotPrice?: number;
       icePrice?: number;
       stock?: number;
+      hideInRegister?: boolean;
       isSet?: boolean;
       setCupsPerBean?: number;
       setBeanIds?: string[];
@@ -24,6 +25,7 @@ export type MenuMutation =
   | { type: "consumeStock"; deltas: { id: string; qty: number }[] }
   | { type: "addCategory"; cat: CatDef }
   | { type: "renameCategory"; id: string; name: string }
+  | { type: "toggleCategoryTemp"; id: string; hasTemp: boolean }
   | { type: "deleteCategory"; id: string }
   | { type: "moveCategory"; id: string; dir: -1 | 1 }
   | { type: "toggleTicket"; value: boolean }
@@ -40,6 +42,7 @@ function sanitizeMenuItem(item: MenuItem): Record<string, unknown> {
   if (item.hotPrice != null) clean.hotPrice = item.hotPrice;
   if (item.icePrice != null) clean.icePrice = item.icePrice;
   if (item.stock != null) clean.stock = item.stock;
+  if (item.hideInRegister) clean.hideInRegister = true;
   if (item.isSet) {
     clean.isSet = true;
     clean.setCupsPerBean = item.setCupsPerBean ?? 0;
@@ -77,6 +80,7 @@ export async function mutateMenu(menuKey: string, action: MenuMutation): Promise
             hotPrice: action.hotPrice,
             icePrice: action.icePrice,
             stock: action.stock,
+            hideInRegister: action.hideInRegister ?? items[idx].hideInRegister,
             isSet: action.isSet,
             setCupsPerBean: action.setCupsPerBean,
             setBeanIds: action.setBeanIds,
@@ -131,6 +135,13 @@ export async function mutateMenu(menuKey: string, action: MenuMutation): Promise
         }
         break;
       }
+      case "toggleCategoryTemp": {
+        const idx = categories.findIndex((c) => c.id === action.id);
+        if (idx > -1) {
+          categories[idx] = { ...categories[idx], hasTemp: action.hasTemp };
+        }
+        break;
+      }
       case "deleteCategory": {
         if (categories.length <= 1) break;
         const idx = categories.findIndex((c) => c.id === action.id);
@@ -178,7 +189,6 @@ export async function mutateMenu(menuKey: string, action: MenuMutation): Promise
   });
 }
 
-// 注文取消と同時に、在庫管理中の商品の在庫を元に戻す（戻り値: 戻した合計点数）
 export async function cancelOrderWithRestock(orderId: string): Promise<number> {
   const orderRef = doc(db, "orders", orderId);
 
@@ -231,7 +241,6 @@ export async function cancelOrderWithRestock(orderId: string): Promise<number> {
   });
 }
 
-// 注文内容の編集と同時に、変更前後の差分だけ在庫を増減する（戻り値: 在庫調整した商品種類数）
 export async function updateOrderWithStockAdjust(
   orderId: string,
   newItems: CartItem[],
