@@ -1,93 +1,56 @@
 import { doc, runTransaction } from "firebase/firestore";
 import { db } from "./firebase";
-import { EventDef } from "./types";
 
+// ==========================================
+// 店舗（出店場所）
+// 学祭のように同じ営業日に「模擬店」と「教室」など複数の場所で出店する場合、
+// メニュー・在庫・注文・整理番号を店舗ごとに分けて管理する。
+// 店舗の一覧は config/stores に保存し、各端末がどの店舗を操作するかは端末ごとに記憶する
+// ==========================================
 export interface StoreDef {
   id: string;
   name: string;
 }
 
+// 店舗機能を入れる前のデータ（store 欄の無い注文・menus/{営業日}）はすべてこの店舗として扱う
 export const MAIN_STORE_ID = "main";
 export const DEFAULT_STORES: StoreDef[] = [{ id: MAIN_STORE_ID, name: "メイン" }];
 
-export function menuDocId(date: string, storeId: string): string {
-  return !storeId || storeId === MAIN_STORE_ID ? date : `${date}_${storeId}`;
-}
+// メニュー（在庫・カテゴリ・整理番号設定を含む）のドキュメントID。
+// メイン店舗は従来どおり営業日そのもの（既存データをそのまま読める）、それ以外は「営業日__店舗ID」
+export const menuDocId = (date: string, storeId: string): string =>
+  storeId === MAIN_STORE_ID ? date : `${date}__${storeId}`;
 
-export function orderStoreId(order: { store?: string }): string {
-  return order.store || MAIN_STORE_ID;
-}
+// 注文がどの店舗のものか（store 欄の無い既存注文はメイン店舗）
+export const orderStoreId = (order: { store?: string | null }): string => order.store || MAIN_STORE_ID;
 
-// 注文がどの出店プロジェクト（または旧日付キー）に属するかを判定
-export function orderEventKey(order: { eventId?: string; date?: string; store?: string }): string {
-  if (order.eventId) return order.eventId;
-  return menuDocId(String(order.date || ""), orderStoreId(order));
-}
-
-export type StoreMutation =
+export type StoreAction =
   | { type: "add"; name: string }
   | { type: "rename"; id: string; name: string }
   | { type: "delete"; id: string };
 
-export async function mutateStores(action: StoreMutation): Promise<void> {
-  const ref = doc(db, "config", "stores");
-  await runTransaction(db, async (tx) => {
-    const snap = await tx.get(ref);
+// 店舗一覧の更新（メニューと同じく Transaction で先祖返りを防ぐ）。
+// 店舗を削除しても、その店舗の注文・メニューは消さない（一覧から外れるだけ。期間集計には残る）
+export async function mutateStores(action: StoreAction): Promise<void> {
+  await runTransaction(db, async (transaction) => {
+    const ref = doc(db, "config", "stores");
+    const snap = await transaction.get(ref);
     const raw = snap.exists() ? (snap.data().stores as StoreDef[] | undefined) : undefined;
-    const stores: StoreDef[] = Array.isArray(raw) && raw.length ? [...raw] : [...DEFAULT_STORES];
+    let stores: StoreDef[] = Array.isArray(raw) && raw.length ? raw : DEFAULT_STORES;
 
     switch (action.type) {
       case "add":
-        stores.push({ id: `store_${Date.now()}`, name: action.name });
+        stores = [...stores, { id: `s${Date.now()}`, name: action.name }];
         break;
-      case "rename": {
-        const idx = stores.findIndex((s) => s.id === action.id);
-        if (idx > -1) stores[idx] = { ...stores[idx], name: action.name };
+      case "rename":
+        stores = stores.map((s) => (s.id === action.id ? { ...s, name: action.name } : s));
         break;
-      }
-      case "delete": {
-        if (action.id === MAIN_STORE_ID || stores.length <= 1) break;
-        const idx = stores.findIndex((s) => s.id === action.id);
-        if (idx > -1) stores.splice(idx, 1);
+      case "delete":
+        if (action.id === MAIN_STORE_ID) throw new Error("メイン店舗は削除できません");
+        stores = stores.filter((s) => s.id !== action.id);
         break;
-      }
     }
 
-    tx.set(ref, { stores }, { merge: true });
-  });
-}
-
-// 出店プロジェクトの編集・削除
-export type EventMutation =
-  | { type: "rename"; id: string; title: string; subtitle?: string }
-  | { type: "delete"; id: string };
-
-export async function mutateEvents(action: EventMutation): Promise<void> {
-  const ref = doc(db, "config", "events");
-  await runTransaction(db, async (tx) => {
-    const snap = await tx.get(ref);
-    const raw = snap.exists() ? (snap.data().events as EventDef[] | undefined) : undefined;
-    const events: EventDef[] = Array.isArray(raw) ? [...raw] : [];
-
-    switch (action.type) {
-      case "rename": {
-        const idx = events.findIndex((e) => e.id === action.id);
-        if (idx > -1) {
-          events[idx] = {
-            ...events[idx],
-            title: action.title,
-            ...(action.subtitle ? { subtitle: action.subtitle } : { subtitle: "" }),
-          };
-        }
-        break;
-      }
-      case "delete": {
-        const idx = events.findIndex((e) => e.id === action.id);
-        if (idx > -1) events.splice(idx, 1);
-        break;
-      }
-    }
-
-    tx.set(ref, { events }, { merge: true });
+    transaction.set(ref, { stores }, { merge: true });
   });
 }

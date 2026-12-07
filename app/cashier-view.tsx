@@ -1,36 +1,26 @@
 "use client";
 
-import { useState, useMemo, useRef } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { collection, addDoc, serverTimestamp } from "firebase/firestore";
 import { db } from "../lib/firebase";
-import { MenuItem, CartItem, TempOption, Order, CatDef, DEFAULT_CATEGORIES } from "../lib/types";
-import { baseItemId, formatElapsed } from "../lib/utils";
+import { CartItem, MenuItem, Order, CatDef, TempOption } from "../lib/types";
+import { computeCompletion, formatElapsed, baseItemId } from "../lib/utils";
 import { mutateMenu } from "../lib/menu";
 import { useToast } from "../lib/toast";
-import { InfoTip } from "../lib/info";
 
-function avgPrepSeconds(orders: Order[]): number | null {
-  const cutoff = Date.now() - 30 * 60 * 1000;
-  const durations: number[] = [];
-  for (const o of orders) {
-    if (o.status !== "completed" || o.handedAtRegister) continue;
-    const c = o.createdAt?.seconds;
-    const d = o.completedAt?.seconds;
-    if (typeof c !== "number" || typeof d !== "number" || d < c) continue;
-    if (d * 1000 < cutoff) continue;
-    durations.push(d - c);
-  }
-  if (durations.length === 0) return null;
-  return Math.round(durations.reduce((a, b) => a + b, 0) / durations.length);
-}
-
+// ==========================================
+// レジ入力（CashierView）
+// 現場改善：
+// - 会計側のスクロールしづらさを解消（カート領域の柔軟拡張）
+// - 整理番号は自動採番を廃止し、毎回テンキーで明示入力（誤打防止）
+// - 装飾を削ぎ落としたプロ仕様ロースタリーUI
+// ==========================================
 export default function CashierView({
-  eventId,
   selectedDate,
   storeId,
   menuKey,
   menuItems,
-  categories = DEFAULT_CATEGORIES,
+  categories,
   isMenuLoading,
   useTicket,
   showAvgTime,
@@ -38,435 +28,563 @@ export default function CashierView({
   ticketNumber,
   setTicketNumber,
 }: {
-  eventId: string;
   selectedDate: string;
   storeId: string;
   menuKey: string;
   menuItems: MenuItem[];
-  categories?: CatDef[];
+  categories: CatDef[];
   isMenuLoading: boolean;
   useTicket: boolean;
   showAvgTime: boolean;
   orders: Order[];
   ticketNumber: string;
-  setTicketNumber: (val: string) => void;
+  setTicketNumber: (value: string) => void;
 }) {
-  const { showToast, showError } = useToast();
   const [cart, setCart] = useState<CartItem[]>([]);
-  const [receivedCash, setReceivedCash] = useState<string>("");
-  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
-  const submitLock = useRef(false);
-  const [selectedCategory, setSelectedCategory] = useState<string>("すべて");
-  const [handNow, setHandNow] = useState<boolean>(false);
+  const [cashReceived, setCashReceived] = useState<number | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [activeInput, setActiveInput] = useState<"cash" | "ticket">(useTicket ? "ticket" : "cash");
 
-  const avgSec = useMemo(() => (showAvgTime ? avgPrepSeconds(orders) : null), [showAvgTime, orders]);
+  useEffect(() => {
+    setActiveInput(useTicket ? "ticket" : "cash");
+  }, [useTicket]);
 
-  const activeCategory =
-    selectedCategory === "すべて" || categories.some((c) => c.name === selectedCategory)
-      ? selectedCategory
-      : "すべて";
+  const { showError, showToast } = useToast();
 
-  const hasTempCategory = (catName: string) => {
-    const cat = categories.find((c) => c.name === catName);
-    return cat ? Boolean(cat.hasTemp) : false;
-  };
+  const RECENT_WINDOW_MS = 30 * 60 * 1000;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30000);
+    return () => clearInterval(t);
+  }, []);
+
+  const completion = useMemo(() => computeCompletion(orders, { sinceMs: now - RECENT_WINDOW_MS }), [orders, now, RECENT_WINDOW_MS]);
 
   const cartQtyByBase = useMemo(() => {
     const map: Record<string, number> = {};
-    for (const c of cart) {
-      const base = baseItemId(c.id);
-      map[base] = (map[base] || 0) + c.quantity;
-    }
+    cart.forEach((ci) => {
+      const base = baseItemId(ci.id);
+      map[base] = (map[base] || 0) + ci.quantity;
+    });
     return map;
   }, [cart]);
 
-  const remainingStock = (item: MenuItem): number | null => {
-    if (item.stock == null) return null;
-    return Math.max(0, item.stock - (cartQtyByBase[item.id] || 0));
-  };
+  const remainingOf = (item: MenuItem): number | null =>
+    item.stock == null ? null : Math.max(0, item.stock - (cartQtyByBase[item.id] || 0));
 
   const addToCart = (item: MenuItem, temp?: TempOption) => {
     if (item.soldOut) return;
-    const rem = remainingStock(item);
-    if (rem !== null && rem <= 0) return;
+    if (item.stock != null && (cartQtyByBase[item.id] || 0) >= item.stock) return;
+    const price = temp === "Hot" ? (item.hotPrice ?? item.price) : temp === "Ice" ? (item.icePrice ?? item.price) : item.price;
+    const cartItemId = `${item.id}-${temp ?? "none"}`;
 
-    const unitPrice =
-      temp === "Hot" && item.hotPrice != null ? item.hotPrice :
-      temp === "Ice" && item.icePrice != null ? item.icePrice :
-      item.price;
-    const cartItemId = temp ? `${item.id}_${temp}` : item.id;
-    const existingIndex = cart.findIndex((i) => i.id === cartItemId);
-    if (existingIndex > -1) {
-      const updated = [...cart];
-      updated[existingIndex].quantity += 1;
-      setCart(updated);
-    } else {
-      setCart([
-        ...cart,
-        {
-          id: cartItemId,
-          name: item.name,
-          price: unitPrice,
-          category: item.category,
-          quantity: 1,
-          ...(temp && { temperature: temp }),
-        },
-      ]);
-    }
+    setCart((prev) => {
+      const existingIndex = prev.findIndex((i) => i.id === cartItemId);
+      if (existingIndex > -1) {
+        const newCart = [...prev];
+        newCart[existingIndex] = { ...newCart[existingIndex], quantity: newCart[existingIndex].quantity + 1 };
+        return newCart;
+      }
+      return [
+        ...prev,
+        { id: cartItemId, name: item.name, price, category: item.category, quantity: 1, ...(temp && { temperature: temp }) },
+      ];
+    });
   };
 
-  const updateQuantity = (id: string, delta: number) => {
+  const updateQuantity = (cartItemId: string, delta: number) => {
+    if (delta > 0) {
+      const base = baseItemId(cartItemId);
+      const menuItem = menuItems.find((m) => m.id === base);
+      if (menuItem?.stock != null && (cartQtyByBase[base] || 0) >= menuItem.stock) {
+        showError("在庫の上限に達しています");
+        return;
+      }
+    }
     setCart((prev) =>
       prev
-        .map((item) => {
-          if (item.id !== id) return item;
-          if (delta > 0) {
-            const menu = menuItems.find((m) => m.id === baseItemId(id));
-            if (menu && menu.stock != null) {
-              const inCart = cartQtyByBase[menu.id] || 0;
-              if (inCart >= menu.stock) return item;
-            }
-          }
-          return { ...item, quantity: item.quantity + delta };
-        })
+        .map((item) => (item.id === cartItemId ? { ...item, quantity: item.quantity + delta } : item))
         .filter((item) => item.quantity > 0)
     );
   };
 
+  // レジでその場でお渡し済み（お菓子など。バリスタの製造工程・提供待ちをスキップ）
+  const toggleServed = (cartItemId: string) => {
+    setCart((prev) =>
+      prev.map((item) => {
+        if (item.id !== cartItemId) return item;
+        const nextServed = !item.served;
+        return { ...item, served: nextServed, prepared: nextServed };
+      })
+    );
+  };
+
+  const getCartQuantity = (itemId: string, temp?: TempOption) => {
+    const cartItemId = `${itemId}-${temp ?? "none"}`;
+    const item = cart.find((i) => i.id === cartItemId);
+    return item ? item.quantity : 0;
+  };
+
+  const handleKeypad = (val: string) => {
+    if (activeInput === "cash") {
+      if (val === "BS") {
+        if (cashReceived !== null) {
+          const str = cashReceived.toString();
+          setCashReceived(str.length > 1 ? Number(str.slice(0, -1)) : null);
+        }
+      } else {
+        const currentStr = cashReceived === null ? "" : cashReceived.toString();
+        const newStr = currentStr + val;
+        if (newStr.length <= 7) setCashReceived(Number(newStr));
+      }
+    } else if (activeInput === "ticket") {
+      if (val === "BS") {
+        setTicketNumber(ticketNumber.slice(0, -1));
+      } else {
+        if (ticketNumber.length < 4) setTicketNumber(ticketNumber + val);
+      }
+    }
+  };
+
   const totalAmount = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const totalCount = cart.reduce((sum, item) => sum + item.quantity, 0);
-  const receivedAmount = parseInt(receivedCash, 10) || 0;
-  const changeAmount = receivedAmount - totalAmount;
+  const changeAmount = cashReceived === null ? 0 : cashReceived - totalAmount;
+  const isShortOfCash = cashReceived !== null && changeAmount < 0;
+
+  const QUICK_CASH = [1000, 5000, 10000];
 
   const handleCheckout = async () => {
-    if (cart.length === 0 || submitLock.current) return;
-    submitLock.current = true;
+    if (isSubmitting || cart.length === 0) return;
+    const submittedTicket = useTicket ? ticketNumber.trim() : null;
+    if (useTicket && !submittedTicket) {
+      showError("整理番号を打ち込んでください");
+      setActiveInput("ticket");
+      return;
+    }
+    if (cashReceived === null) {
+      showError("お預かり金額を入力してください");
+      setActiveInput("cash");
+      return;
+    }
+    if (isShortOfCash) {
+      showError("お預かり金額が足りません");
+      return;
+    }
+
     setIsSubmitting(true);
-
     try {
-      const itemsToSave = handNow
-        ? cart.map((i) => ({ ...i, prepared: true, served: true }))
-        : cart;
-
-      const stockDeltas: { id: string; qty: number }[] = [];
-      for (const [baseId, qty] of Object.entries(cartQtyByBase)) {
-        const menu = menuItems.find((m) => m.id === baseId);
-        if (menu && menu.stock != null && qty > 0) {
-          stockDeltas.push({ id: baseId, qty });
-        }
-      }
-
-      const trimmedTicket = useTicket ? ticketNumber.trim() || null : null;
-
+      const shortOrderNumber = orders.reduce((max, o) => Math.max(max, o.orderNumber || 0), 0) + 1;
+      const change = (cashReceived ?? 0) - totalAmount;
+      const allHanded = cart.every((i) => i.served);
       await addDoc(collection(db, "orders"), {
-        orderNumber: orders.length + 1,
-        items: itemsToSave,
+        orderNumber: shortOrderNumber,
+        items: cart,
         totalPrice: totalAmount,
-        status: handNow ? "completed" : "pending",
+        status: allHanded ? "completed" : "pending",
         date: selectedDate,
-        eventId,
         store: storeId,
-        ticketNumber: trimmedTicket,
-        ...(handNow && { handedAtRegister: true, completedAt: serverTimestamp() }),
         createdAt: serverTimestamp(),
+        ticketNumber: submittedTicket,
+        ...(allHanded && { completedAt: serverTimestamp(), handedAtRegister: true }),
       });
 
+      const stockDeltas = Object.entries(cartQtyByBase)
+        .filter(([baseId]) => menuItems.find((m) => m.id === baseId)?.stock != null)
+        .map(([baseId, qty]) => ({ id: baseId, qty }));
       if (stockDeltas.length > 0) {
         try {
           await mutateMenu(menuKey, { type: "consumeStock", deltas: stockDeltas });
-        } catch (err) {
-          console.error("在庫の減算に失敗:", err);
+        } catch (e) {
+          console.error("在庫減算エラー:", e);
+          showError("注文は登録されましたが、在庫数の更新に失敗しました。");
         }
       }
 
       setCart([]);
-      setReceivedCash("");
-      setHandNow(false);
-
-      if (useTicket && trimmedTicket && /^\d+$/.test(trimmedTicket)) {
-        setTicketNumber(String(parseInt(trimmedTicket, 10) + 1));
-      } else {
-        setTicketNumber("");
-      }
-
-      showToast(handNow ? "お会計・お渡し完了を記録しました" : "お会計完了！注文を送信しました");
-    } catch (error) {
-      console.error("送信エラー:", error);
-      showError("送信に失敗しました。");
+      setCashReceived(null);
+      // 整理番号は自動採番せずクリアし、次回も必ず手入力させる
+      setTicketNumber("");
+      setActiveInput(useTicket ? "ticket" : "cash");
+      showToast(`受付完了${submittedTicket ? `（No. ${submittedTicket}）` : ""}${allHanded ? "・全品受渡済" : ""}${change > 0 ? ` / お釣り ¥${change.toLocaleString()}` : ""}`);
+    } catch (e) {
+      console.error(e);
+      showError("通信エラーが発生しました。再試行してください。");
     } finally {
-      submitLock.current = false;
       setIsSubmitting(false);
     }
   };
 
-  const quickCashButtons = [100, 500, 1000, 2000, 5000, 10000];
-  const filteredMenu = activeCategory === "すべて" ? menuItems : menuItems.filter((m) => m.category === activeCategory);
-  const categoryTabs = ["すべて", ...categories.map((c) => c.name)];
+  if (isMenuLoading) return <div className="text-center py-24 text-zinc-400 text-sm tracking-wide">メニューを読み込み中…</div>;
+  if (menuItems.length === 0)
+    return (
+      <div className="text-center py-20 bg-white rounded-lg border border-zinc-200 text-zinc-500 text-sm">
+        メニューが設定されていません。左上のメニューから「設定」を開いて商品を追加してください。
+      </div>
+    );
 
   return (
-    <div className="flex flex-col lg:grid lg:grid-cols-12 gap-5 lg:items-start">
-      {/* 左：メニュー一覧 */}
-      <div className="lg:col-span-7 bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-5">
-        <div className="flex items-center justify-between gap-2 mb-4 pb-2 border-b border-stone-200">
-          <div className="flex gap-1.5 overflow-x-auto">
-            {categoryTabs.map((cat) => (
-              <button
-                key={cat}
-                onClick={() => setSelectedCategory(cat)}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors ${
-                  activeCategory === cat ? "bg-stone-900 text-white" : "text-stone-500 hover:text-stone-900 hover:bg-stone-100"
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
-          </div>
-          {showAvgTime && (
-            <span className="shrink-0 text-[11px] font-medium text-stone-500 bg-stone-100 border border-stone-200 rounded-md px-2.5 py-1 tnum" title="直近30分に提供完了した注文の、受注〜提供までの平均時間">
-              平均待ち <strong className="font-mono font-bold text-stone-800">{avgSec == null ? "—" : formatElapsed(avgSec)}</strong>
+    <div className="space-y-4">
+      <style dangerouslySetInnerHTML={{
+        __html: `
+          @keyframes badge-pop {
+            0% { transform: scale(0.8); }
+            40% { transform: scale(1.3); }
+            100% { transform: scale(1); }
+          }
+          .animate-pop {
+            animation: badge-pop 0.22s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards;
+          }
+        `
+      }} />
+
+      {/* コンパクトなステータス計器（設定でONのときのみ表示） */}
+      {showAvgTime && (
+        <div className="bg-white rounded-lg border border-zinc-200 px-4 py-2.5 flex items-center justify-between">
+          <span className="text-[11px] font-bold uppercase tracking-[0.14em] text-zinc-400">
+            AVG PREP TIME <span className="font-normal text-zinc-400 ml-1">直近30分</span>
+          </span>
+          {completion.avgSec === null ? (
+            <span className="text-xs font-mono text-zinc-400">— : —</span>
+          ) : (
+            <span className="text-sm font-bold text-zinc-900 tnum">
+              {formatElapsed(completion.avgSec)}
+              <span className="text-xs text-zinc-400 font-normal ml-1.5">({completion.count}件)</span>
             </span>
           )}
         </div>
+      )}
 
-        {isMenuLoading ? (
-          <div className="py-20 text-center text-stone-400 text-sm">読み込み中…</div>
-        ) : filteredMenu.length === 0 ? (
-          <div className="py-20 text-center text-stone-400 text-sm border border-dashed border-stone-200 rounded-lg">
-            メニューがありません。「設定」タブから商品を追加してください。
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-            {filteredMenu.map((item) => {
-              const rem = remainingStock(item);
-              const outOfStock = item.soldOut || (rem !== null && rem <= 0);
-              const lowStock = !outOfStock && rem !== null && rem <= 3;
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* 左側：商品メニュー（7カラム） */}
+        <div className="lg:col-span-7 space-y-6">
+          {categories.map((category) => {
+            const itemsInCategory = menuItems.filter((item) => item.category === category.name);
+            if (itemsInCategory.length === 0) return null;
 
-              const stockBadge = item.soldOut ? (
-                <span className="text-[10px] font-bold uppercase tracking-wider text-red-500">売切</span>
-              ) : rem !== null ? (
-                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded tnum ${
-                  rem === 0 ? "bg-red-100 text-red-600" : lowStock ? "bg-amber-100 text-amber-700" : "bg-stone-100 text-stone-500"
-                }`}>
-                  残{rem}
-                </span>
-              ) : null;
+            return (
+              <section key={category.id}>
+                <div className="flex items-center gap-2 mb-2.5 px-0.5">
+                  <h2 className="text-xs font-extrabold uppercase tracking-[0.14em] text-zinc-500">{category.name}</h2>
+                  <div className="h-px flex-1 bg-zinc-200" />
+                </div>
 
-              const needsTemp = hasTempCategory(item.category);
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {itemsInCategory.map((item) => {
+                    const hasHot = item.hotPrice != null;
+                    const hasIce = item.icePrice != null;
+                    const hasTemp = hasHot || hasIce;
 
-              if (needsTemp) {
-                const hotP = item.hotPrice ?? item.price;
-                const iceP = item.icePrice ?? item.price;
-                const samePrice = hotP === iceP;
-                return (
-                  <div
-                    key={item.id}
-                    className={`rounded-lg p-3.5 border transition-colors flex flex-col justify-between gap-2 ${
-                      outOfStock ? "bg-stone-50 border-stone-200 opacity-55" : "bg-white border-stone-200"
-                    }`}
-                  >
-                    <div>
-                      <div className="flex justify-between items-start gap-1">
-                        <span className={`text-sm font-medium leading-snug ${outOfStock ? "line-through text-stone-400" : "text-stone-900"}`}>{item.name}</span>
-                        {stockBadge}
-                      </div>
-                      {samePrice && <div className="text-sm font-semibold font-mono text-stone-500 mt-1 tnum">¥{hotP.toLocaleString()}</div>}
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5">
+                    const hotQty = hasHot ? getCartQuantity(item.id, "Hot") : 0;
+                    const iceQty = hasIce ? getCartQuantity(item.id, "Ice") : 0;
+                    const normalQty = !hasTemp ? getCartQuantity(item.id) : 0;
+                    const isSelectedAny = hotQty > 0 || iceQty > 0 || normalQty > 0;
+
+                    const remaining = remainingOf(item);
+                    const outOfStock = remaining === 0;
+                    const unavailable = item.soldOut || outOfStock;
+
+                    const stockBadge =
+                      remaining !== null && !item.soldOut ? (
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 tnum ${outOfStock ? "bg-red-100 text-red-700" : remaining <= 5 ? "bg-amber-100 text-amber-800" : "bg-zinc-100 text-zinc-500"}`}>
+                          {outOfStock ? "SOLD OUT" : `残 ${remaining}`}
+                        </span>
+                      ) : null;
+
+                    if (hasTemp) {
+                      return (
+                        <div
+                          key={item.id}
+                          className={`flex flex-col bg-white border rounded-lg overflow-hidden transition-all ${
+                            unavailable
+                              ? "border-zinc-200 opacity-50"
+                              : isSelectedAny
+                              ? "border-zinc-900 ring-1 ring-zinc-900"
+                              : "border-zinc-200 hover:border-zinc-300"
+                          }`}
+                        >
+                          <div className="px-3.5 pt-3 pb-2 flex justify-between items-start gap-2">
+                            <span className={`text-sm font-bold leading-snug ${item.soldOut ? "text-zinc-400 line-through" : "text-zinc-900"}`}>
+                              {item.name}
+                            </span>
+                            {item.soldOut ? <span className="text-[10px] font-bold text-zinc-400 shrink-0">品切</span> : stockBadge}
+                          </div>
+
+                          <div className="grid grid-cols-2 divide-x divide-zinc-200 border-t border-zinc-100 mt-auto">
+                            {hasHot ? (
+                              <button
+                                onClick={() => addToCart(item, "Hot")}
+                                disabled={unavailable}
+                                className={`flex items-center justify-between px-3 py-2.5 transition-colors disabled:cursor-not-allowed ${
+                                  hotQty > 0 ? "bg-amber-50/90" : "bg-white hover:bg-zinc-50 active:bg-zinc-100"
+                                }`}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="w-1.5 h-3.5 rounded-full bg-amber-600" />
+                                  <span className="text-[11px] font-extrabold tracking-wider text-amber-800">HOT</span>
+                                  {hotQty > 0 && (
+                                    <span key={hotQty} className="animate-pop bg-zinc-900 text-white text-[10px] font-bold h-4 min-w-[16px] px-1 flex items-center justify-center rounded-full tnum">
+                                      {hotQty}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-xs font-bold text-zinc-700 tnum">¥{item.hotPrice!.toLocaleString()}</span>
+                              </button>
+                            ) : (
+                              <div className="bg-zinc-50/60" />
+                            )}
+
+                            {hasIce ? (
+                              <button
+                                onClick={() => addToCart(item, "Ice")}
+                                disabled={unavailable}
+                                className={`flex items-center justify-between px-3 py-2.5 transition-colors disabled:cursor-not-allowed ${
+                                  iceQty > 0 ? "bg-sky-50/90" : "bg-white hover:bg-zinc-50 active:bg-zinc-100"
+                                }`}
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span className="w-1.5 h-3.5 rounded-full bg-sky-600" />
+                                  <span className="text-[11px] font-extrabold tracking-wider text-sky-800">ICE</span>
+                                  {iceQty > 0 && (
+                                    <span key={iceQty} className="animate-pop bg-zinc-900 text-white text-[10px] font-bold h-4 min-w-[16px] px-1 flex items-center justify-center rounded-full tnum">
+                                      {iceQty}
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-xs font-bold text-zinc-700 tnum">¥{item.icePrice!.toLocaleString()}</span>
+                              </button>
+                            ) : (
+                              <div className="bg-zinc-50/60" />
+                            )}
+                          </div>
+                        </div>
+                      );
+                    }
+
+                    return (
                       <button
-                        onClick={() => addToCart(item, "Hot")}
-                        disabled={outOfStock}
-                        className="py-1.5 rounded-md text-xs font-bold bg-red-50 text-red-600 hover:bg-red-600 hover:text-white active:scale-[0.97] transition-all disabled:opacity-40 disabled:pointer-events-none flex flex-col items-center leading-tight"
+                        key={item.id}
+                        onClick={() => addToCart(item)}
+                        disabled={unavailable}
+                        className={`flex flex-col justify-between px-3.5 py-3 bg-white border rounded-lg text-left transition-all min-h-[76px] ${
+                          unavailable
+                            ? "border-zinc-200 opacity-50 cursor-not-allowed"
+                            : normalQty > 0
+                            ? "border-zinc-900 ring-1 ring-zinc-900 bg-zinc-50/50"
+                            : "border-zinc-200 hover:border-zinc-300 active:scale-[0.99]"
+                        }`}
                       >
-                        <span>HOT</span>
-                        {!samePrice && <span className="text-[10px] font-mono font-normal opacity-80 tnum">¥{hotP.toLocaleString()}</span>}
+                        <div className="flex items-start justify-between gap-2 w-full">
+                          <span className={`text-sm font-bold leading-snug ${item.soldOut ? "text-zinc-400 line-through" : "text-zinc-900"}`}>
+                            {item.name}
+                          </span>
+                          {normalQty > 0 && (
+                            <span key={normalQty} className="animate-pop bg-zinc-900 text-white text-[11px] font-bold h-5 min-w-[20px] px-1.5 flex items-center justify-center rounded-full shrink-0 tnum">
+                              {normalQty}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between w-full mt-2 pt-1.5 border-t border-zinc-100">
+                          {item.soldOut ? (
+                            <span className="text-[10px] font-bold text-zinc-400">品切</span>
+                          ) : stockBadge ? (
+                            stockBadge
+                          ) : (
+                            <span className="text-[10px] font-semibold text-zinc-400 tracking-wider uppercase">{category.name}</span>
+                          )}
+                          <span className="text-sm font-bold text-zinc-800 tnum">¥{item.price.toLocaleString()}</span>
+                        </div>
                       </button>
-                      <button
-                        onClick={() => addToCart(item, "Ice")}
-                        disabled={outOfStock}
-                        className="py-1.5 rounded-md text-xs font-bold bg-blue-50 text-blue-600 hover:bg-blue-600 hover:text-white active:scale-[0.97] transition-all disabled:opacity-40 disabled:pointer-events-none flex flex-col items-center leading-tight"
-                      >
-                        <span>ICE</span>
-                        {!samePrice && <span className="text-[10px] font-mono font-normal opacity-80 tnum">¥{iceP.toLocaleString()}</span>}
-                      </button>
-                    </div>
-                  </div>
-                );
-              }
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => addToCart(item)}
-                  disabled={outOfStock}
-                  className={`text-left rounded-lg p-3.5 border transition-all flex flex-col justify-between min-h-[96px] ${
-                    outOfStock
-                      ? "bg-stone-50 border-stone-200 opacity-55 cursor-not-allowed"
-                      : "bg-white border-stone-200 hover:border-[#a8823f] hover:shadow-sm active:scale-[0.98]"
+                    );
+                  })}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+
+        {/* 右側：会計・伝票パネル（5カラム・スクロール改善） */}
+        <div className="lg:col-span-5 bg-white rounded-lg border border-zinc-200 lg:sticky lg:top-[72px] flex flex-col">
+          {/* 1. 整理番号 ＆ お預かり金額 入力ボックス */}
+          <div className="p-4 border-b border-zinc-200 bg-zinc-50/70 grid grid-cols-12 gap-2.5">
+            {useTicket && (
+              <div className="col-span-5">
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-500">整理番号</label>
+                  {!ticketNumber && <span className="text-[9px] font-bold text-amber-700">必須</span>}
+                </div>
+                <div
+                  onClick={() => setActiveInput("ticket")}
+                  className={`h-12 px-3 rounded-md border cursor-pointer flex items-center justify-between transition-all ${
+                    activeInput === "ticket"
+                      ? "border-zinc-900 ring-2 ring-zinc-900/15 bg-white"
+                      : ticketNumber
+                      ? "border-zinc-300 bg-white"
+                      : "border-amber-400 bg-amber-50/40"
                   }`}
                 >
-                  <div className="flex justify-between items-start gap-1 w-full">
-                    <span className={`text-sm font-medium leading-snug ${outOfStock ? "line-through text-stone-400" : "text-stone-900"}`}>{item.name}</span>
-                    {stockBadge}
-                  </div>
-                  <div className="text-sm font-semibold font-mono text-stone-600 mt-3 tnum">¥{item.price.toLocaleString()}</div>
-                </button>
-              );
-            })}
-          </div>
-        )}
-      </div>
+                  <span className="text-xs font-bold text-zinc-400">No.</span>
+                  <span className={`text-xl font-extrabold tnum ${ticketNumber ? "text-zinc-900" : "text-zinc-300"}`}>
+                    {ticketNumber || "---"}
+                  </span>
+                </div>
+              </div>
+            )}
 
-      {/* 右：お会計 */}
-      <div className="lg:col-span-5 bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-5 flex flex-col lg:sticky lg:top-[76px]">
-        <div className="flex justify-between items-center pb-3 border-b border-stone-200 mb-3">
-          <div className="flex items-center gap-2">
-            <h2 className="text-sm font-semibold text-stone-800">お会計</h2>
-            {totalCount > 0 && <span className="text-[11px] font-mono text-stone-400 tnum">{totalCount}点</span>}
-          </div>
-          {cart.length > 0 && (
-            <button onClick={() => setCart([])} className="text-xs text-stone-400 hover:text-red-500 transition-colors">
-              クリア
-            </button>
-          )}
-        </div>
-
-        {/* カート明細 */}
-        <div className="min-h-[120px] max-h-[300px] overflow-y-auto mb-3">
-          {cart.length === 0 ? (
-            <div className="h-[120px] flex items-center justify-center text-stone-300 text-xs">
-              左のメニューをタップして商品を追加
+            <div className={useTicket ? "col-span-7" : "col-span-12"}>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-500">お預かり金額</label>
+                {activeInput === "cash" && <span className="text-[9px] font-bold text-zinc-400">テンキー入力中</span>}
+              </div>
+              <div
+                onClick={() => setActiveInput("cash")}
+                className={`h-12 px-3 rounded-md border cursor-pointer flex items-center justify-between transition-all ${
+                  activeInput === "cash" ? "border-zinc-900 ring-2 ring-zinc-900/15 bg-white" : "border-zinc-300 bg-white"
+                }`}
+              >
+                <span className="text-sm font-bold text-zinc-400">¥</span>
+                <span className={`text-xl font-extrabold tnum ${cashReceived === null ? "text-zinc-300" : "text-zinc-900"}`}>
+                  {cashReceived === null ? "0" : cashReceived.toLocaleString()}
+                </span>
+              </div>
             </div>
-          ) : (
-            <div className="divide-y divide-stone-100">
-              {cart.map((item) => {
-                const menu = menuItems.find((m) => m.id === baseItemId(item.id));
-                const atMax = menu != null && menu.stock != null && (cartQtyByBase[menu.id] || 0) >= menu.stock;
-                return (
-                  <div key={item.id} className="flex justify-between items-center py-2.5 gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        {item.temperature && (
-                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0 ${
-                            item.temperature === "Hot" ? "bg-red-100 text-red-600" : "bg-blue-100 text-blue-600"
-                          }`}>
-                            {item.temperature === "Hot" ? "HOT" : "ICE"}
-                          </span>
-                        )}
-                        <span className="text-sm font-medium text-stone-800 truncate">{item.name}</span>
-                      </div>
-                      <div className="text-xs font-mono text-stone-400 mt-0.5 tnum">
-                        ¥{item.price.toLocaleString()} × {item.quantity} = ¥{(item.price * item.quantity).toLocaleString()}
-                      </div>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button onClick={() => updateQuantity(item.id, -1)} className="w-7 h-7 rounded-md bg-stone-100 hover:bg-stone-200 text-stone-600 font-bold text-sm flex items-center justify-center">−</button>
-                      <span className="w-5 text-center font-semibold font-mono text-sm tnum">{item.quantity}</span>
-                      <button
-                        onClick={() => updateQuantity(item.id, 1)}
-                        disabled={atMax}
-                        className="w-7 h-7 rounded-md bg-stone-100 hover:bg-stone-200 text-stone-600 font-bold text-sm flex items-center justify-center disabled:opacity-30 disabled:pointer-events-none"
-                      >+</button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+          </div>
 
-        {/* 計算・確定エリア */}
-        <div className="pt-3 border-t border-stone-200 space-y-3">
-          {useTicket && (
-            <div className="flex items-center justify-between bg-stone-50 px-3 py-2 rounded-lg border border-stone-200">
-              <span className="text-xs font-medium text-stone-600 flex items-center gap-1">
-                整理番号
-                <InfoTip text="数字だけを入れると、お会計後に自動で次の番号（+1）に進みます。" align="left" />
+          {/* 2. 選択中の商品リスト（高さを広げ、スムーズにスクロール可能に） */}
+          <div className="p-4 border-b border-zinc-200">
+            <div className="flex justify-between items-center mb-2.5">
+              <span className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-zinc-400">
+                ORDER ITEMS {totalCount > 0 && `(${totalCount}点)`}
               </span>
-              <input
-                type="text"
-                inputMode="numeric"
-                placeholder="番号入力"
-                value={ticketNumber}
-                onChange={(e) => setTicketNumber(e.target.value)}
-                className="w-24 text-right font-semibold text-base font-mono bg-white border border-stone-300 rounded px-2 py-0.5 focus:outline-none focus:border-[#a8823f] tnum"
-              />
-            </div>
-          )}
-
-          {/* 合計 */}
-          <div className="flex justify-between items-baseline">
-            <span className="text-xs font-medium text-stone-400">合計</span>
-            <span className="text-3xl font-bold font-mono text-stone-900 tnum">¥{totalAmount.toLocaleString()}</span>
-          </div>
-
-          {/* 預かり金 */}
-          <div>
-            <div className="flex items-center bg-stone-50 border border-stone-300 rounded-lg focus-within:border-[#a8823f] overflow-hidden">
-              <span className="px-3 text-stone-400 font-mono text-sm">¥</span>
-              <input
-                type="number"
-                placeholder="預かり金額"
-                value={receivedCash}
-                onChange={(e) => setReceivedCash(e.target.value)}
-                className="w-full py-2 pr-3 bg-transparent focus:outline-none text-right font-mono font-semibold text-base tnum"
-              />
-              {receivedCash && (
-                <button onClick={() => setReceivedCash("")} className="px-2.5 text-stone-400 hover:text-stone-600 text-xs">
-                  ✕
+              {cart.length > 0 && (
+                <button
+                  onClick={() => setCart([])}
+                  className="text-[11px] font-bold text-zinc-400 hover:text-red-600 transition-colors"
+                >
+                  全クリア
                 </button>
               )}
             </div>
-            <div className="grid grid-cols-6 gap-1 mt-1.5">
-              {quickCashButtons.map((amount) => (
+
+            {cart.length === 0 ? (
+              <div className="py-8 text-center text-xs font-medium text-zinc-400 border border-dashed border-zinc-200 rounded-md">
+                左のメニューから商品を選択してください
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-[34vh] overflow-y-auto pr-1">
+                {cart.map((item) => (
+                  <div key={item.id} className="flex items-center justify-between gap-2 py-1.5 border-b border-zinc-100 last:border-0">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        {item.temperature && (
+                          <span className={`text-[9px] px-1.5 py-0.5 rounded font-extrabold tracking-wider shrink-0 ${item.temperature === "Hot" ? "bg-amber-100 text-amber-800" : "bg-sky-100 text-sky-800"}`}>
+                            {item.temperature === "Hot" ? "HOT" : "ICE"}
+                          </span>
+                        )}
+                        <span className="text-xs font-bold text-zinc-800 truncate">{item.name}</span>
+                      </div>
+                      <div className="text-[11px] text-zinc-400 tnum mt-0.5">¥{(item.price * item.quantity).toLocaleString()}</div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => toggleServed(item.id)}
+                        title="その場で手渡し済み（バリスタ・提供画面に出ません）"
+                        className={`text-[10px] font-bold px-2 h-7 rounded border transition-colors mr-1 ${
+                          item.served
+                            ? "bg-emerald-600 border-emerald-600 text-white"
+                            : "bg-white border-zinc-200 text-zinc-400 hover:border-zinc-400 hover:text-zinc-700"
+                        }`}
+                      >
+                        {item.served ? "受渡済" : "手渡"}
+                      </button>
+                      <button
+                        onClick={() => updateQuantity(item.id, -1)}
+                        className="w-7 h-7 rounded border border-zinc-200 text-zinc-600 font-bold hover:bg-zinc-100 active:scale-95"
+                      >
+                        −
+                      </button>
+                      <span className="w-6 text-center text-xs font-extrabold text-zinc-900 tnum">{item.quantity}</span>
+                      <button
+                        onClick={() => updateQuantity(item.id, 1)}
+                        className="w-7 h-7 rounded border border-zinc-200 text-zinc-600 font-bold hover:bg-zinc-100 active:scale-95"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 3. 金額サマリー ＆ テンキー ＆ 確定ボタン */}
+          <div className="p-4 space-y-3">
+            <div className="flex justify-between items-baseline">
+              <span className="text-xs font-bold text-zinc-500">合計金額</span>
+              <span className="text-2xl font-extrabold tnum text-zinc-900">¥{totalAmount.toLocaleString()}</span>
+            </div>
+
+            <div className="grid grid-cols-5 gap-1">
+              <button
+                onClick={() => {
+                  setCashReceived(totalAmount);
+                  setActiveInput("cash");
+                }}
+                disabled={totalAmount === 0}
+                className="col-span-2 py-2 text-xs font-extrabold text-zinc-900 bg-amber-100 hover:bg-amber-200/80 rounded disabled:opacity-40 transition-colors"
+              >
+                ぴったり
+              </button>
+              {QUICK_CASH.map((amt) => (
                 <button
-                  key={amount}
-                  type="button"
-                  onClick={() => setReceivedCash(String(receivedAmount + amount))}
-                  className="bg-stone-100 hover:bg-stone-200 text-stone-600 py-1.5 rounded text-[11px] font-mono font-medium transition-colors tnum"
+                  key={amt}
+                  onClick={() => {
+                    setCashReceived((prev) => (prev ?? 0) + amt);
+                    setActiveInput("cash");
+                  }}
+                  className="py-2 text-[11px] font-bold text-zinc-700 bg-zinc-100 hover:bg-zinc-200 rounded tnum transition-colors"
                 >
-                  +{amount >= 1000 ? `${amount / 1000}k` : amount}
+                  +{amt / 1000}k
                 </button>
               ))}
             </div>
+
+            {/* 自作テンキー */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {["7", "8", "9", "4", "5", "6", "1", "2", "3", "0", "00", "BS"].map((key) => (
+                <button
+                  key={key}
+                  onClick={() => handleKeypad(key)}
+                  className="py-2.5 text-lg font-bold text-zinc-800 bg-zinc-50 border border-zinc-200 rounded-md hover:bg-zinc-100 active:bg-zinc-200 active:scale-[0.97] transition-all tnum flex items-center justify-center"
+                >
+                  {key === "BS" ? "⌫" : key}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex justify-between items-center pt-2 border-t border-zinc-200">
+              <span className="text-xs font-bold text-zinc-500">お釣り</span>
+              <span className={`text-xl font-extrabold tnum ${isShortOfCash ? "text-red-600" : "text-zinc-900"}`}>
+                ¥{cashReceived === null ? "0" : changeAmount.toLocaleString()}
+              </span>
+            </div>
+
+            <button
+              onClick={handleCheckout}
+              disabled={cart.length === 0 || isSubmitting || (useTicket && !ticketNumber.trim()) || cashReceived === null || isShortOfCash}
+              className="w-full py-3.5 bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-base tracking-wide rounded-lg transition-all active:scale-[0.99] disabled:bg-zinc-200 disabled:text-zinc-400 disabled:cursor-not-allowed"
+            >
+              {isSubmitting
+                ? "送信中…"
+                : useTicket && !ticketNumber.trim()
+                ? "整理番号を入力してください"
+                : cashReceived === null
+                ? "お預かり金額を入力してください"
+                : isShortOfCash
+                ? "お預かり金額が不足しています"
+                : "会計を確定する"}
+            </button>
           </div>
-
-          {/* お釣り */}
-          <div className={`flex justify-between items-baseline px-3.5 py-2.5 rounded-lg border ${
-            receivedAmount > 0 && changeAmount < 0
-              ? "bg-red-50 border-red-200 text-red-600"
-              : receivedAmount > 0 && changeAmount >= 0
-              ? "bg-emerald-50 border-emerald-200 text-emerald-700"
-              : "bg-stone-50 border-stone-200 text-stone-300"
-          }`}>
-            <span className="text-xs font-medium">
-              {receivedAmount > 0 && changeAmount < 0 ? "不足" : "お釣り"}
-            </span>
-            <span className="text-xl font-bold font-mono tnum">
-              {receivedAmount > 0 ? `¥${Math.abs(changeAmount).toLocaleString()}` : "¥0"}
-            </span>
-          </div>
-
-          {/* レジ手渡しオプション */}
-          <label className="flex items-center justify-between px-3 py-2 rounded-lg bg-stone-50 border border-stone-200 cursor-pointer select-none">
-            <span className="text-xs font-medium text-stone-600 flex items-center gap-1">
-              その場で手渡し（抽出不要）
-              <InfoTip text="物販・焼き菓子など、キッチンで作らずレジでそのまま渡せる商品だけのときにオンにします。提供一覧には流れず、売上だけ記録されます。" align="left" />
-            </span>
-            <input
-              type="checkbox"
-              checked={handNow}
-              onChange={(e) => setHandNow(e.target.checked)}
-              className="w-4 h-4 accent-stone-900 rounded cursor-pointer"
-            />
-          </label>
-
-          {/* 確定ボタン */}
-          <button
-            onClick={handleCheckout}
-            disabled={cart.length === 0 || isSubmitting || (receivedAmount > 0 && changeAmount < 0)}
-            className="w-full py-3.5 rounded-lg font-semibold text-sm transition-all bg-stone-900 text-white hover:bg-stone-800 active:scale-[0.99] disabled:bg-stone-200 disabled:text-stone-400 disabled:cursor-not-allowed"
-          >
-            {isSubmitting ? "処理中..." : handNow ? "お会計＆手渡し完了" : "お会計を確定"}
-          </button>
         </div>
       </div>
     </div>

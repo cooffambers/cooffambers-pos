@@ -2,18 +2,17 @@
 
 import { useState, useEffect, useMemo, useRef } from "react";
 import dynamic from "next/dynamic";
-import { collection, query, orderBy, onSnapshot, doc } from "firebase/firestore";
+import { collection, query, where, orderBy, onSnapshot, doc } from "firebase/firestore";
 import { db, ensureSignedIn } from "../lib/firebase";
-import { Mode, MenuItem, RawMenuItem, Order, CatDef, DEFAULT_CATEGORIES, SetComponent, EventDef } from "../lib/types";
+import { Mode, MenuItem, RawMenuItem, Order, CatDef, DEFAULT_CATEGORIES, SetComponent } from "../lib/types";
 import { parseToNumber } from "../lib/utils";
 import { ToastProvider, useToast } from "../lib/toast";
 import { playOrderChime } from "../lib/sound";
-import { MAIN_STORE_ID, orderEventKey } from "../lib/stores";
+import { StoreDef, DEFAULT_STORES, MAIN_STORE_ID, menuDocId, orderStoreId } from "../lib/stores";
 import CashierView from "./cashier-view";
 import BaristaView from "./barista-view";
 import ServeView from "./serve-view";
 import SettingsView from "./settings-view";
-import EventHomeView from "./event-home-view";
 
 const Loading = () => <div className="text-center py-24 text-zinc-400 text-sm tracking-wide">読み込み中…</div>;
 const DashboardView = dynamic(() => import("./dashboard-view"), { loading: Loading, ssr: false });
@@ -36,6 +35,7 @@ function parseSetComponents(item: RawMenuItem): SetComponent[] {
       }))
       .filter((c) => c.itemId !== "");
   }
+  // 旧形式（setBeanIds + setCupsPerBean）からの後方互換変換
   if (Array.isArray(item.setBeanIds)) {
     const qty = Number.isFinite(Number(item.setCupsPerBean)) ? Number(item.setCupsPerBean) : 0;
     return item.setBeanIds.map((id) => ({ itemId: String(id), quantity: qty }));
@@ -81,34 +81,26 @@ const NAV_ITEMS: { mode: Mode; label: string; sub: string }[] = [
   { mode: "settings", label: "設定", sub: "SETTINGS" },
 ];
 
-function MainAppContent() {
+export default function App() {
   const [mode, setMode] = useState<Mode>("cashier");
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split("T")[0]);
 
-  // 出店プロジェクト選択状態（null のときは専用ホーム画面を表示）
-  const [selectedEventId, setSelectedEventId] = useState<string | null>(null);
-  const [events, setEvents] = useState<EventDef[]>([]);
-  const [isEventsLoading, setIsEventsLoading] = useState(true);
-  const [legacyMenuDocIds, setLegacyMenuDocIds] = useState<string[]>([]);
+  const [stores, setStores] = useState<StoreDef[]>(DEFAULT_STORES);
+  const [savedStoreId, setStoreId] = useState(MAIN_STORE_ID);
+  const [storesLoaded, setStoresLoaded] = useState(false);
 
   useEffect(() => {
-    const saved = localStorage.getItem("cooffambers-active-event");
-    if (saved) setSelectedEventId(saved);
+    const saved = localStorage.getItem("cooffambers-store");
+    if (saved) setStoreId(saved);
   }, []);
 
-  const chooseEvent = (id: string) => {
-    setSelectedEventId(id);
-    localStorage.setItem("cooffambers-active-event", id);
-    setMode("cashier");
+  const changeStore = (id: string) => {
+    setStoreId(id);
+    localStorage.setItem("cooffambers-store", id);
   };
 
-  const exitToEventHome = () => {
-    setSelectedEventId(null);
-    localStorage.removeItem("cooffambers-active-event");
-    setDrawerOpen(false);
-  };
-
-  const [allOrders, setAllOrders] = useState<Order[]>([]);
+  const [dayOrders, setDayOrders] = useState<Order[]>([]);
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [categories, setCategories] = useState<CatDef[]>(DEFAULT_CATEGORIES);
   const [useTicket, setUseTicket] = useState(false);
@@ -116,6 +108,7 @@ function MainAppContent() {
 
   const [isOrdersLoading, setIsOrdersLoading] = useState(true);
   const [isMenuLoading, setIsMenuLoading] = useState(true);
+
   const [ticketNumber, setTicketNumber] = useState("");
 
   const [soundOn, setSoundOn] = useState(false);
@@ -132,37 +125,16 @@ function MainAppContent() {
   const [authReady, setAuthReady] = useState(false);
   useEffect(() => ensureSignedIn(() => setAuthReady(true)), []);
 
-  // 出店一覧の購読
-  useEffect(() => {
-    if (!authReady) return;
-    const unsub = onSnapshot(doc(db, "config", "events"), (snap) => {
-      const raw = snap.exists() ? (snap.data().events as EventDef[] | undefined) : undefined;
-      setEvents(
-        Array.isArray(raw)
-          ? raw.map((e) => ({
-              id: String(e.id),
-              title: String(e.title),
-              ...(e.subtitle ? { subtitle: String(e.subtitle) } : {}),
-              ...(e.createdAt ? { createdAt: Number(e.createdAt) } : {}),
-            }))
-          : []
-      );
-      setIsEventsLoading(false);
-    });
-    return () => unsub();
-  }, [authReady]);
-
-  // 全注文の購読（出店プロジェクトごとの抽出＆旧データ検出）
   useEffect(() => {
     if (!authReady) return;
     setIsOrdersLoading(true);
-    const q = query(collection(db, "orders"), orderBy("createdAt", "asc"));
+    const q = query(collection(db, "orders"), where("date", "==", selectedDate), orderBy("createdAt", "asc"));
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
         const data: Order[] = [];
         snapshot.forEach((d) => data.push({ id: d.id, ...d.data() } as Order));
-        setAllOrders(data);
+        setDayOrders(data);
         setIsOrdersLoading(false);
       },
       (error) => {
@@ -171,51 +143,28 @@ function MainAppContent() {
       }
     );
     return () => unsubscribe();
-  }, [authReady]);
+  }, [selectedDate, authReady]);
 
-  // 旧形式の menus ドキュメントIDを検出（アーカイブ表示＆引き継ぎコピー用）
   useEffect(() => {
     if (!authReady) return;
-    const unsub = onSnapshot(collection(db, "menus"), (snap) => {
-      const ids: string[] = [];
-      snap.forEach((d) => {
-        if (!d.id.startsWith("evt_")) ids.push(d.id);
-      });
-      setLegacyMenuDocIds(ids.sort().reverse());
+    const unsubscribe = onSnapshot(doc(db, "config", "stores"), (docSnap) => {
+      const raw = docSnap.exists() ? (docSnap.data().stores as StoreDef[] | undefined) : undefined;
+      setStores(Array.isArray(raw) && raw.length ? raw.map((s) => ({ id: String(s.id), name: String(s.name) })) : DEFAULT_STORES);
+      setStoresLoaded(true);
     });
-    return () => unsub();
+    return () => unsubscribe();
   }, [authReady]);
 
-  const legacyEvents: EventDef[] = useMemo(() => {
-    const known = new Set(events.map((e) => e.id));
-    const keys = new Set<string>(legacyMenuDocIds);
-    allOrders.forEach((o) => {
-      const k = orderEventKey(o);
-      if (k && !known.has(k) && !k.startsWith("evt_")) keys.add(k);
-    });
-    return Array.from(keys)
-      .sort()
-      .reverse()
-      .map((id) => ({
-        id,
-        title: `旧データ (${id})`,
-        isLegacy: true,
-      }));
-  }, [events, legacyMenuDocIds, allOrders]);
+  const storeId = !storesLoaded || stores.some((s) => s.id === savedStoreId) ? savedStoreId : MAIN_STORE_ID;
+  const menuKey = menuDocId(selectedDate, storeId);
+  const storeName = stores.find((s) => s.id === storeId)?.name ?? "メイン";
 
-  const allEventsCombined = useMemo(() => [...events, ...legacyEvents], [events, legacyEvents]);
+  const orders = useMemo(() => dayOrders.filter((o) => orderStoreId(o) === storeId), [dayOrders, storeId]);
 
-  // 選択中の出店に属する注文のみ抽出
-  const orders = useMemo(() => {
-    if (!selectedEventId) return [];
-    return allOrders.filter((o) => orderEventKey(o) === selectedEventId);
-  }, [allOrders, selectedEventId]);
-
-  // 選択中の出店のメニュー購読
   useEffect(() => {
-    if (!authReady || !selectedEventId) return;
+    if (!authReady) return;
     setIsMenuLoading(true);
-    const menuRef = doc(db, "menus", selectedEventId);
+    const menuRef = doc(db, "menus", menuKey);
     const unsubscribe = onSnapshot(menuRef, (docSnap) => {
       if (docSnap.exists()) {
         const rawItems = (docSnap.data().items || []) as RawMenuItem[];
@@ -260,43 +209,34 @@ function MainAppContent() {
       setIsMenuLoading(false);
     });
     return () => unsubscribe();
-  }, [selectedEventId, authReady]);
+  }, [menuKey, authReady]);
 
   useEffect(() => {
     setTicketNumber("");
-  }, [selectedEventId]);
+  }, [menuKey]);
 
-  // 未選択時は専用ホーム画面を表示
-  if (!selectedEventId) {
-    return (
-      <EventHomeView
-        events={events}
-        legacyEvents={legacyEvents}
-        isEventsLoading={!authReady || isEventsLoading}
-        onSelectEvent={chooseEvent}
-      />
-    );
-  }
+  const unmadeCount = useMemo(
+    () => orders.filter((o) => o.status === "pending" && o.items.some((i) => !i.prepared && !i.served)).length,
+    [orders]
+  );
+  const unservedCount = useMemo(
+    () => orders.filter((o) => o.status === "pending").length,
+    [orders]
+  );
 
-  const currentEvent = allEventsCombined.find((e) => e.id === selectedEventId);
-  const currentEventTitle = currentEvent?.title ?? selectedEventId;
-  const todayStr = new Date().toISOString().split("T")[0];
-
-  const unmadeCount = orders.filter((o) => o.status === "pending" && o.items.some((i) => !i.prepared && !i.served)).length;
-  const unservedCount = orders.filter((o) => o.status === "pending").length;
   const currentNav = NAV_ITEMS.find((n) => n.mode === mode) ?? NAV_ITEMS[0];
 
   return (
-    <>
-      <OrderNotifier key={selectedEventId} orders={orders} isOrdersLoading={isOrdersLoading} active={mode === "barista" || mode === "serve"} soundOn={soundOn} />
+    <ToastProvider>
+      <OrderNotifier key={menuKey} orders={orders} isOrdersLoading={isOrdersLoading} active={mode === "barista" || mode === "serve"} soundOn={soundOn} />
       <div className="min-h-screen bg-zinc-100 text-zinc-900 flex flex-col">
         <header className="bg-white border-b border-zinc-200 sticky top-0 z-40 h-14 flex items-center">
           <div className="w-full max-w-7xl mx-auto px-4 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-3">
               <button
                 onClick={() => setDrawerOpen(true)}
                 aria-label="メニューを開く"
-                className="relative w-10 h-10 -ml-2 flex items-center justify-center rounded-lg text-zinc-800 hover:bg-zinc-100 active:scale-95 transition-all shrink-0"
+                className="relative w-10 h-10 -ml-2 flex items-center justify-center rounded-lg text-zinc-800 hover:bg-zinc-100 active:scale-95 transition-all"
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" className="w-5 h-5">
                   <path d="M4 6h16M4 12h16M4 18h16" />
@@ -306,25 +246,36 @@ function MainAppContent() {
                 )}
               </button>
 
-              <div className="flex items-baseline gap-2.5 min-w-0">
-                <span className="text-base font-extrabold tracking-tight text-zinc-900 shrink-0">{currentNav.label}</span>
-                <span className="hidden sm:inline text-[10px] font-bold tracking-[0.2em] text-zinc-400 shrink-0">{currentNav.sub}</span>
+              <div className="flex items-baseline gap-2.5">
+                <span className="text-base font-extrabold tracking-tight text-zinc-900">{currentNav.label}</span>
+                <span className="hidden sm:inline text-[10px] font-bold tracking-[0.2em] text-zinc-400">{currentNav.sub}</span>
               </div>
             </div>
 
-            {/* 現在選択中の出店タイトル＆切り替えボタン */}
-            <button
-              onClick={exitToEventHome}
-              title="タップして出店一覧に戻る"
-              className="flex items-center gap-2 bg-zinc-900 hover:bg-zinc-800 text-white rounded-lg px-3 py-1.5 text-xs font-bold transition-colors max-w-[55vw] sm:max-w-xs"
-            >
-              <span className="truncate">{currentEventTitle}</span>
-              <span className="text-[10px] text-amber-400 shrink-0">切替 ▾</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {stores.length > 1 && (
+                <select
+                  value={storeId}
+                  onChange={(e) => changeStore(e.target.value)}
+                  className="text-xs font-bold bg-zinc-900 text-white rounded-md px-2.5 py-1.5 cursor-pointer focus:outline-none"
+                >
+                  {stores.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <input
+                type="date"
+                value={selectedDate}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="text-xs font-semibold text-zinc-600 bg-zinc-100 border border-zinc-200 rounded-md px-2.5 py-1.5 tnum focus:outline-none focus:border-zinc-400"
+              />
+            </div>
           </div>
         </header>
 
-        {/* ドロワーメニュー */}
         <div
           aria-hidden={!drawerOpen}
           className={`fixed inset-0 z-50 flex transition-visibility duration-300 ${
@@ -409,17 +360,23 @@ function MainAppContent() {
             </div>
 
             <div className="p-4 border-t border-zinc-200 bg-zinc-50 space-y-3 shrink-0">
-              <div>
-                <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1">現在の出店</div>
-                <div className="text-xs font-extrabold text-zinc-900 mb-2 truncate">{currentEventTitle}</div>
-                <button
-                  onClick={exitToEventHome}
-                  className="w-full py-2 px-3 rounded-lg bg-white border border-zinc-300 hover:bg-zinc-100 text-xs font-bold text-zinc-800 transition-colors"
-                >
-                  ← 出店選択ホームへ戻る
-                </button>
-              </div>
-              <div className="flex items-center justify-between text-xs text-zinc-500 pt-1">
+              {stores.length > 1 && (
+                <div>
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1">操作中の店舗</div>
+                  <select
+                    value={storeId}
+                    onChange={(e) => changeStore(e.target.value)}
+                    className="w-full border border-zinc-300 rounded-md px-2.5 py-2 text-xs font-bold bg-white text-zinc-900"
+                  >
+                    {stores.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <div className="flex items-center justify-between text-xs text-zinc-500">
                 <span>新着通知音</span>
                 <button
                   onClick={toggleSound}
@@ -438,10 +395,9 @@ function MainAppContent() {
           {!authReady && <Loading />}
           {authReady && mode === "cashier" && (
             <CashierView
-              eventId={selectedEventId}
-              selectedDate={todayStr}
-              storeId={MAIN_STORE_ID}
-              menuKey={selectedEventId}
+              selectedDate={selectedDate}
+              storeId={storeId}
+              menuKey={menuKey}
               menuItems={menuItems.filter((m) => !m.hideInRegister)}
               categories={categories}
               isMenuLoading={isMenuLoading}
@@ -453,41 +409,16 @@ function MainAppContent() {
             />
           )}
           {authReady && mode === "barista" && (
-            <BaristaView orders={orders} isOrdersLoading={isOrdersLoading} menuItems={menuItems} categories={categories} menuKey={selectedEventId} soundOn={soundOn} onToggleSound={toggleSound} />
+            <BaristaView orders={orders} isOrdersLoading={isOrdersLoading} menuItems={menuItems} categories={categories} menuKey={menuKey} soundOn={soundOn} onToggleSound={toggleSound} />
           )}
           {authReady && mode === "serve" && (
             <ServeView orders={orders} isOrdersLoading={isOrdersLoading} />
           )}
-          {authReady && mode === "dashboard" && (
-            <DashboardView orders={orders} selectedDate={currentEventTitle} storeName={null} menuItems={menuItems} categories={categories} />
-          )}
-          {authReady && mode === "period" && (
-            <PeriodView allEvents={allEventsCombined} currentEventId={selectedEventId} />
-          )}
-          {authReady && mode === "settings" && (
-            <SettingsView
-              menuKey={selectedEventId}
-              stores={[]}
-              storeId={MAIN_STORE_ID}
-              onChangeStore={() => {}}
-              menuItems={menuItems}
-              categories={categories}
-              useTicket={useTicket}
-              showAvgTime={showAvgTime}
-              currentEvent={currentEvent}
-              onEventDeleted={exitToEventHome}
-            />
-          )}
+          {authReady && mode === "dashboard" && <DashboardView orders={orders} selectedDate={selectedDate} storeName={stores.length > 1 ? storeName : null} menuItems={menuItems} categories={categories} />}
+          {authReady && mode === "period" && <PeriodView stores={stores} />}
+          {authReady && mode === "settings" && <SettingsView menuKey={menuKey} stores={stores} storeId={storeId} onChangeStore={changeStore} menuItems={menuItems} categories={categories} useTicket={useTicket} showAvgTime={showAvgTime} />}
         </main>
       </div>
-    </>
-  );
-}
-
-export default function App() {
-  return (
-    <ToastProvider>
-      <MainAppContent />
     </ToastProvider>
   );
 }
