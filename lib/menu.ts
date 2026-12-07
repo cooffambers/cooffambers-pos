@@ -31,59 +31,6 @@ export type MenuMutation =
   | { type: "toggleTicket"; value: boolean }
   | { type: "toggleAvgTime"; value: boolean };
 
-// セット商品の構成リストを正規化して取得（旧 setBeanIds 形式にも自動対応）
-export function getNormalizedSetComponents(item: MenuItem): SetComponent[] {
-  if (!item.isSet) return [];
-  if (Array.isArray(item.setComponents) && item.setComponents.length > 0) {
-    return item.setComponents
-      .filter((c) => c && c.itemId)
-      .map((c) => ({
-        itemId: String(c.itemId),
-        quantity: Number.isFinite(Number(c.quantity)) && Number(c.quantity) >= 0 ? Number(c.quantity) : 0,
-      }));
-  }
-  if (Array.isArray(item.setBeanIds) && item.setBeanIds.length > 0) {
-    const q = Number.isFinite(Number(item.setCupsPerBean)) ? Number(item.setCupsPerBean) : 1;
-    return item.setBeanIds.map((id) => ({ itemId: String(id), quantity: q }));
-  }
-  return [];
-}
-
-// 注文された商品リストから、実在庫を消費するベース商品IDごとの数量を集計（全カテゴリセット対応）
-export function expandStockConsumption(
-  orderItems: CartItem[],
-  menuItems: MenuItem[]
-): Record<string, number> {
-  const consumption: Record<string, number> = {};
-  const menuMap = new Map<string, MenuItem>();
-  for (const m of menuItems) menuMap.set(m.id, m);
-
-  for (const ci of orderItems) {
-    const base = baseItemId(ci.id);
-    const qty = ci.quantity || 0;
-    if (qty <= 0) continue;
-
-    const menu = menuMap.get(base);
-    if (menu && menu.isSet) {
-      const comps = getNormalizedSetComponents(menu);
-      if (comps.length > 0) {
-        for (const comp of comps) {
-          if (comp.quantity > 0) {
-            consumption[comp.itemId] = (consumption[comp.itemId] || 0) + comp.quantity * qty;
-          }
-        }
-      }
-      // セット商品自体にも個別在庫が設定されている場合はあわせて消費
-      if (menu.stock != null) {
-        consumption[base] = (consumption[base] || 0) + qty;
-      }
-    } else {
-      consumption[base] = (consumption[base] || 0) + qty;
-    }
-  }
-  return consumption;
-}
-
 export function sanitizeMenuItem(item: MenuItem): Record<string, unknown> {
   const clean: Record<string, unknown> = {
     id: item.id,
@@ -118,14 +65,12 @@ export function sanitizeMenuItem(item: MenuItem): Record<string, unknown> {
 export async function createEventWithMenu(params: {
   title: string;
   subtitle?: string;
-  folderId?: string | null;
   copyFromMenuKey?: string;
 }): Promise<EventDef> {
   const newEvent: EventDef = {
     id: `evt_${Date.now()}`,
     title: params.title.trim(),
     ...(params.subtitle?.trim() ? { subtitle: params.subtitle.trim() } : {}),
-    folderId: params.folderId ?? null,
     createdAt: Date.now(),
   };
 
@@ -243,7 +188,7 @@ export async function mutateMenu(menuKey: string, action: MenuMutation): Promise
           const idx = items.findIndex((i) => i.id === d.id);
           if (idx > -1 && items[idx].stock != null) {
             const nextStock = Math.max(0, (items[idx].stock ?? 0) - d.qty);
-            items[idx] = { ...items[idx], stock: Math.round(nextStock * 1000) / 1000 };
+            items[idx] = { ...items[idx], stock: nextStock };
           }
         }
         break;
@@ -340,13 +285,16 @@ export async function cancelOrderWithRestock(orderId: string): Promise<number> {
       const menuItems: MenuItem[] = Array.isArray(mData.items) ? [...mData.items] : [];
       let menuChanged = false;
 
-      const qtyByBase = expandStockConsumption(orderItems, menuItems);
+      const qtyByBase: Record<string, number> = {};
+      for (const ci of orderItems) {
+        const base = baseItemId(ci.id);
+        qtyByBase[base] = (qtyByBase[base] || 0) + (ci.quantity || 0);
+      }
 
       for (const [baseId, qty] of Object.entries(qtyByBase)) {
         const idx = menuItems.findIndex((m) => m.id === baseId);
         if (idx > -1 && menuItems[idx].stock != null && qty > 0) {
-          const nextStock = Math.round(((menuItems[idx].stock ?? 0) + qty) * 1000) / 1000;
-          menuItems[idx] = { ...menuItems[idx], stock: nextStock };
+          menuItems[idx] = { ...menuItems[idx], stock: (menuItems[idx].stock ?? 0) + qty };
           restockedQty += qty;
           menuChanged = true;
         }
@@ -382,34 +330,41 @@ export async function updateOrderWithStockAdjust(
     }
 
     const oldItems = Array.isArray(orderData.items) ? (orderData.items as CartItem[]) : [];
+    const oldByBase: Record<string, number> = {};
+    for (const ci of oldItems) {
+      const base = baseItemId(ci.id);
+      oldByBase[base] = (oldByBase[base] || 0) + (ci.quantity || 0);
+    }
+
+    const newByBase: Record<string, number> = {};
+    for (const ci of newItems) {
+      const base = baseItemId(ci.id);
+      newByBase[base] = (newByBase[base] || 0) + (ci.quantity || 0);
+    }
+
+    const allBaseIds = new Set([...Object.keys(oldByBase), ...Object.keys(newByBase)]);
+    const deltas: Record<string, number> = {};
+    allBaseIds.forEach((baseId) => {
+      const diff = (newByBase[baseId] || 0) - (oldByBase[baseId] || 0);
+      if (diff !== 0) deltas[baseId] = diff;
+    });
 
     let adjustedKinds = 0;
     const mKey = orderEventKey(orderData as { eventId?: string; date?: string; store?: string });
 
-    if (mKey) {
+    if (Object.keys(deltas).length > 0 && mKey) {
       const menuRef = doc(db, "menus", mKey);
       const menuSnap = await tx.get(menuRef);
 
       if (menuSnap.exists()) {
         const mData = menuSnap.data();
         const menuItems: MenuItem[] = Array.isArray(mData.items) ? [...mData.items] : [];
-
-        const oldByBase = expandStockConsumption(oldItems, menuItems);
-        const newByBase = expandStockConsumption(newItems, menuItems);
-
-        const allBaseIds = new Set([...Object.keys(oldByBase), ...Object.keys(newByBase)]);
-        const deltas: Record<string, number> = {};
-        allBaseIds.forEach((baseId) => {
-          const diff = (newByBase[baseId] || 0) - (oldByBase[baseId] || 0);
-          if (Math.abs(diff) > 1e-6) deltas[baseId] = diff;
-        });
-
         let menuChanged = false;
 
         for (const [baseId, diff] of Object.entries(deltas)) {
           const idx = menuItems.findIndex((m) => m.id === baseId);
           if (idx > -1 && menuItems[idx].stock != null) {
-            const nextStock = Math.max(0, Math.round(((menuItems[idx].stock ?? 0) - diff) * 1000) / 1000);
+            const nextStock = Math.max(0, (menuItems[idx].stock ?? 0) - diff);
             menuItems[idx] = { ...menuItems[idx], stock: nextStock };
             adjustedKinds += 1;
             menuChanged = true;
