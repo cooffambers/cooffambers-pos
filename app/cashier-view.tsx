@@ -5,7 +5,7 @@ import { collection, addDoc, serverTimestamp } from "firebase/firestore";
 import { db } from "../lib/firebase";
 import { MenuItem, CartItem, TempOption, Order, CatDef, DEFAULT_CATEGORIES } from "../lib/types";
 import { baseItemId, formatElapsed } from "../lib/utils";
-import { mutateMenu } from "../lib/menu";
+import { mutateMenu, getNormalizedSetComponents, expandStockConsumption } from "../lib/menu";
 import { useToast } from "../lib/toast";
 import { InfoTip } from "../lib/info";
 
@@ -71,16 +71,38 @@ export default function CashierView({
     return cat ? Boolean(cat.hasTemp) : false;
   };
 
+  // 全カテゴリセット商品を含めて、カート内で消費されるベース商品ごとの総量を算出
   const cartQtyByBase = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const c of cart) {
-      const base = baseItemId(c.id);
-      map[base] = (map[base] || 0) + c.quantity;
-    }
-    return map;
-  }, [cart]);
+    return expandStockConsumption(cart, menuItems);
+  }, [cart, menuItems]);
 
+  const menuById = useMemo(() => {
+    const map = new Map<string, MenuItem>();
+    for (const m of menuItems) map.set(m.id, m);
+    return map;
+  }, [menuItems]);
+
+  // 単体商品・全カテゴリセット商品の双方に対応した残り提供可能数
   const remainingStock = (item: MenuItem): number | null => {
+    if (item.isSet) {
+      const comps = getNormalizedSetComponents(item);
+      let minPossible: number | null =
+        item.stock != null ? Math.max(0, item.stock - (cartQtyByBase[item.id] || 0)) : null;
+
+      for (const comp of comps) {
+        if (comp.quantity <= 0) continue;
+        const target = menuById.get(comp.itemId);
+        if (!target) continue;
+        if (target.soldOut) return 0;
+        if (target.stock != null) {
+          const left = Math.max(0, target.stock - (cartQtyByBase[target.id] || 0));
+          const possible = Math.floor((left + 1e-6) / comp.quantity);
+          minPossible = minPossible === null ? possible : Math.min(minPossible, possible);
+        }
+      }
+      return minPossible;
+    }
+
     if (item.stock == null) return null;
     return Math.max(0, item.stock - (cartQtyByBase[item.id] || 0));
   };
@@ -121,10 +143,10 @@ export default function CashierView({
         .map((item) => {
           if (item.id !== id) return item;
           if (delta > 0) {
-            const menu = menuItems.find((m) => m.id === baseItemId(id));
-            if (menu && menu.stock != null) {
-              const inCart = cartQtyByBase[menu.id] || 0;
-              if (inCart >= menu.stock) return item;
+            const menu = menuById.get(baseItemId(id));
+            if (menu) {
+              const rem = remainingStock(menu);
+              if (rem !== null && rem <= 0) return item;
             }
           }
           return { ...item, quantity: item.quantity + delta };
@@ -150,7 +172,7 @@ export default function CashierView({
 
       const stockDeltas: { id: string; qty: number }[] = [];
       for (const [baseId, qty] of Object.entries(cartQtyByBase)) {
-        const menu = menuItems.find((m) => m.id === baseId);
+        const menu = menuById.get(baseId);
         if (menu && menu.stock != null && qty > 0) {
           stockDeltas.push({ id: baseId, qty });
         }
@@ -200,7 +222,8 @@ export default function CashierView({
   };
 
   const quickCashButtons = [100, 500, 1000, 2000, 5000, 10000];
-  const filteredMenu = activeCategory === "すべて" ? menuItems : menuItems.filter((m) => m.category === activeCategory);
+  const visibleMenu = menuItems.filter((m) => !m.hideInRegister);
+  const filteredMenu = activeCategory === "すべて" ? visibleMenu : visibleMenu.filter((m) => m.category === activeCategory);
   const categoryTabs = ["すべて", ...categories.map((c) => c.name)];
 
   return (
@@ -240,6 +263,7 @@ export default function CashierView({
               const rem = remainingStock(item);
               const outOfStock = item.soldOut || (rem !== null && rem <= 0);
               const lowStock = !outOfStock && rem !== null && rem <= 3;
+              const setComps = item.isSet ? getNormalizedSetComponents(item) : [];
 
               const stockBadge = item.soldOut ? (
                 <span className="text-[10px] font-bold uppercase tracking-wider text-red-500">売切</span>
@@ -250,6 +274,20 @@ export default function CashierView({
                   残{rem}
                 </span>
               ) : null;
+
+              const setSummary =
+                item.isSet && setComps.length > 0 ? (
+                  <div className="text-[11px] text-stone-400 mt-1 line-clamp-2 leading-snug">
+                    {setComps
+                      .map((c) => {
+                        const target = menuById.get(c.itemId);
+                        if (!target) return null;
+                        return c.quantity === 1 ? target.name : `${target.name}×${c.quantity}`;
+                      })
+                      .filter(Boolean)
+                      .join(" / ")}
+                  </div>
+                ) : null;
 
               const needsTemp = hasTempCategory(item.category);
 
@@ -269,6 +307,7 @@ export default function CashierView({
                         <span className={`text-sm font-medium leading-snug ${outOfStock ? "line-through text-stone-400" : "text-stone-900"}`}>{item.name}</span>
                         {stockBadge}
                       </div>
+                      {setSummary}
                       {samePrice && <div className="text-sm font-semibold font-mono text-stone-500 mt-1 tnum">¥{hotP.toLocaleString()}</div>}
                     </div>
                     <div className="grid grid-cols-2 gap-1.5">
@@ -303,9 +342,12 @@ export default function CashierView({
                       : "bg-white border-stone-200 hover:border-[#a8823f] hover:shadow-sm active:scale-[0.98]"
                   }`}
                 >
-                  <div className="flex justify-between items-start gap-1 w-full">
-                    <span className={`text-sm font-medium leading-snug ${outOfStock ? "line-through text-stone-400" : "text-stone-900"}`}>{item.name}</span>
-                    {stockBadge}
+                  <div className="w-full">
+                    <div className="flex justify-between items-start gap-1 w-full">
+                      <span className={`text-sm font-medium leading-snug ${outOfStock ? "line-through text-stone-400" : "text-stone-900"}`}>{item.name}</span>
+                      {stockBadge}
+                    </div>
+                    {setSummary}
                   </div>
                   <div className="text-sm font-semibold font-mono text-stone-600 mt-3 tnum">¥{item.price.toLocaleString()}</div>
                 </button>
@@ -338,8 +380,9 @@ export default function CashierView({
           ) : (
             <div className="divide-y divide-stone-100">
               {cart.map((item) => {
-                const menu = menuItems.find((m) => m.id === baseItemId(item.id));
-                const atMax = menu != null && menu.stock != null && (cartQtyByBase[menu.id] || 0) >= menu.stock;
+                const menu = menuById.get(baseItemId(item.id));
+                const rem = menu ? remainingStock(menu) : null;
+                const atMax = rem !== null && rem <= 0;
                 return (
                   <div key={item.id} className="flex justify-between items-center py-2.5 gap-2">
                     <div className="min-w-0 flex-1">

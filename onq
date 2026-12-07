@@ -1,0 +1,28 @@
+[33mcommit 0a083e40e47587c02c016a8ee97432b8f84edd31[m[33m ([m[1;36mHEAD[m[33m -> [m[1;32mmain[m[33m, [m[1;31morigin/main[m[33m, [m[1;31morigin/HEAD[m[33m)[m
+Author: Seigou Tetsura <seigou0625@gmail.com>
+Date:   Sun Dec 6 14:45:56 2026 +0900
+
+    配色を低コントラストのウォームトーンへ調整・UI刷新反映
+
+ app/cashier-view.tsx    | 838 [32m++++++++++++++++++[m[31m------------------------[m
+ app/event-home-view.tsx | 271 [32m++++++++++++++[m
+ app/page.tsx            | 257 [32m++++++++[m[31m-----[m
+ app/period-view.tsx     | 942 [32m++++++++++++++++++++++++++++++++++++[m[31m------------[m
+ app/settings-view.tsx   | 229 [32m+++++++[m[31m-----[m
+ lib/menu.ts             |  88 [32m++++[m[31m-[m
+ lib/stores.ts           |  93 [32m+++[m[31m--[m
+ lib/types.ts            |   9 [32m+[m
+ 8 files changed, 1794 insertions(+), 933 deletions(-)
+
+[33mcommit 357e0746079933e5d8f167096c095f3e7069b5b4[m
+Author: Seigou Tetsura <seigou0625@gmail.com>
+Date:   Sun Dec 6 11:45:36 2026 +0900
+
+    配色を低コントラストのウォームトーンへ調整・UI刷新反映
+
+ app/barista-view.tsx  | 161 [32m++++++++++++++[m[31m--------[m
+ app/page.tsx          |  26 [32m+++[m[31m-[m
+ app/settings-view.tsx | 360 [32m+++++++++++++++++++++++++++++[m[31m---------------------[m
+ lib/menu.ts           |  21 [32m++[m[31m-[m
+ lib/types.ts          |  16 [32m++[m[31m-[m
+ 5 files changed, 358 insertions(+), 226 deletions(-)
