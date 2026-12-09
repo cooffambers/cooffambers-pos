@@ -1,7 +1,15 @@
 "use client";
 
 import { useState, useMemo, useEffect } from "react";
-import { MenuItem, Order, CatDef, DEFAULT_CATEGORIES, SetComponent } from "../lib/types";
+import {
+  MenuItem,
+  Order,
+  CatDef,
+  DEFAULT_CATEGORIES,
+  SetComponent,
+  AlertSettings,
+  DEFAULT_ALERT_SETTINGS,
+} from "../lib/types";
 import { baseItemId, formatElapsed } from "../lib/utils";
 
 const CUPS_PER_BATCH = 2;
@@ -52,6 +60,7 @@ export default function BaristaView({
   isOrdersLoading,
   menuItems,
   categories = DEFAULT_CATEGORIES,
+  alertSettings = DEFAULT_ALERT_SETTINGS,
   soundOn,
   onToggleSound,
 }: {
@@ -60,13 +69,18 @@ export default function BaristaView({
   menuItems: MenuItem[];
   categories?: CatDef[];
   menuKey?: string;
+  alertSettings?: AlertSettings;
   soundOn: boolean;
   onToggleSound: () => void;
 }) {
   const [selectedCategory, setSelectedCategory] = useState<string>("");
   const [laneModes, setLaneModes] = useState<Record<string, LaneMode>>({});
-  const [urgentMinutes, setUrgentMinutes] = useState<number>(5);
+  const [urgentMinutes, setUrgentMinutes] = useState<number>(alertSettings.baristaDefaultMin);
   const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    setUrgentMinutes(alertSettings.baristaDefaultMin);
+  }, [alertSettings.baristaDefaultMin]);
 
   useEffect(() => {
     const savedCat = localStorage.getItem("cooffambers-barista-category");
@@ -86,6 +100,17 @@ export default function BaristaView({
     const timer = setInterval(() => setNow(Date.now()), 5000);
     return () => clearInterval(timer);
   }, []);
+
+  const presetOptions = useMemo(() => {
+    const base =
+      Array.isArray(alertSettings.baristaPresets) && alertSettings.baristaPresets.length > 0
+        ? alertSettings.baristaPresets
+        : [10, 15, 20];
+    const merged = Array.from(new Set([...base, alertSettings.baristaDefaultMin]))
+      .filter((n) => Number.isFinite(n) && n > 0)
+      .sort((a, b) => a - b);
+    return merged.length > 0 ? merged : [10, 15, 20];
+  }, [alertSettings]);
 
   const activeCategory = categories.some((c) => c.name === selectedCategory)
     ? selectedCategory
@@ -124,7 +149,6 @@ export default function BaristaView({
     return map;
   }, [menuItems]);
 
-  // カテゴリ別の未提供バッジ集計（セット商品の構成アイテムもそれぞれの担当カテゴリへ自動振り分け）
   const categoryStats = useMemo(() => {
     const stats: Record<string, { pendingCount: number; hasUrgent: boolean }> = {};
     categories.forEach((c) => {
@@ -172,7 +196,6 @@ export default function BaristaView({
     return stats;
   }, [orders, categories, menuById, menuByName, urgentMinutes, now]);
 
-  // 選択中カテゴリのバッチ指示データ＆キューデータ算出
   const { batchTasks, queueItems, totalCupsInTab, totalBatchesInTab } = useMemo(() => {
     const urgentThresholdMs = urgentMinutes * 60 * 1000;
 
@@ -243,7 +266,6 @@ export default function BaristaView({
         const setComps = getSetComponents(menuDef);
 
         if (setComps.length > 0) {
-          // セット商品：構成アイテムごとにそれぞれの担当カテゴリへ展開
           setComps.forEach((comp, cIdx) => {
             if (comp.quantity <= 0) return;
             const target = menuById.get(comp.itemId);
@@ -277,7 +299,6 @@ export default function BaristaView({
             );
           });
         } else {
-          // 通常商品
           const itemCategory = menuDef?.category ?? cartItem.category;
           if (itemCategory !== activeCategory) return;
 
@@ -361,7 +382,7 @@ export default function BaristaView({
 
   return (
     <div className="space-y-4 select-none">
-      {/* 1. カテゴリ別タブバー（iPadごとに担当カテゴリを選択・自動記憶） */}
+      {/* 1. カテゴリ別タブバー */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white p-2 rounded-xl border border-zinc-200 shadow-sm">
         <div className="flex flex-wrap items-center gap-1.5">
           {categories.map((cat) => {
@@ -461,7 +482,7 @@ export default function BaristaView({
 
         <div className="flex items-center gap-1.5 bg-zinc-800 px-3 py-1.5 rounded-lg border border-zinc-700">
           <span className="text-[11px] font-bold text-zinc-400">最優先アラート基準:</span>
-          {[3, 5, 8].map((min) => (
+          {presetOptions.map((min) => (
             <button
               key={min}
               onClick={() => setUrgentMinutes(min)}

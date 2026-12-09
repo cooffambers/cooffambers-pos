@@ -1,7 +1,15 @@
 "use client";
 
-import { useState, useRef } from "react";
-import { MenuItem, CatDef, SetComponent } from "../lib/types";
+import { useState, useRef, useEffect } from "react";
+import { doc, setDoc } from "firebase/firestore";
+import { db } from "../lib/firebase";
+import {
+  MenuItem,
+  CatDef,
+  SetComponent,
+  AlertSettings,
+  DEFAULT_ALERT_SETTINGS,
+} from "../lib/types";
 import { parseToNumber } from "../lib/utils";
 import { mutateMenu } from "../lib/menu";
 import { useToast } from "../lib/toast";
@@ -66,7 +74,6 @@ const Chevron = ({ up = false }: { up?: boolean }) => (
   </svg>
 );
 
-// 全カテゴリ横断＆アイテム別数量指定対応のセット設定パネル
 function SetConfigPanel({
   isSet,
   onToggleSet,
@@ -100,7 +107,6 @@ function SetConfigPanel({
     );
   };
 
-  // カテゴリごとに候補をグループ化
   const groupedCandidates = categories
     .map((cat) => ({
       categoryName: cat.name,
@@ -127,7 +133,6 @@ function SetConfigPanel({
 
       {isSet && (
         <div className="pt-2.5 border-t border-stone-100 space-y-3">
-          {/* 1. 全カテゴリから対象アイテムを選択 */}
           <div>
             <div className="text-xs font-semibold text-stone-700 mb-2">
               ① セットに含めるアイテムを選択（全カテゴリから複数選択可）:
@@ -171,7 +176,6 @@ function SetConfigPanel({
             )}
           </div>
 
-          {/* 2. 選択されたアイテムごとに個別の消費数量を設定 */}
           {components.length > 0 && (
             <div className="pt-2 border-t border-stone-100 space-y-1.5">
               <div className="text-xs font-semibold text-stone-700">
@@ -244,6 +248,7 @@ export default function SettingsView({
   categories,
   useTicket,
   showAvgTime,
+  alertSettings = DEFAULT_ALERT_SETTINGS,
 }: {
   menuKey: string;
   stores: StoreDef[];
@@ -253,9 +258,70 @@ export default function SettingsView({
   categories: CatDef[];
   useTicket: boolean;
   showAvgTime: boolean;
+  alertSettings?: AlertSettings;
 }) {
   const { showError, showToast } = useToast();
   const [isSaving, setIsSaving] = useState(false);
+
+  // 提供時間・アラート基準設定フォーム
+  const [baristaPresetsText, setBaristaPresetsText] = useState(
+    alertSettings.baristaPresets.join(", ")
+  );
+  const [baristaDefaultMin, setBaristaDefaultMin] = useState(
+    String(alertSettings.baristaDefaultMin)
+  );
+  const [periodOverMin, setPeriodOverMin] = useState(
+    String(alertSettings.periodOverMin)
+  );
+
+  useEffect(() => {
+    setBaristaPresetsText(alertSettings.baristaPresets.join(", "));
+    setBaristaDefaultMin(String(alertSettings.baristaDefaultMin));
+    setPeriodOverMin(String(alertSettings.periodOverMin));
+  }, [alertSettings]);
+
+  const handleSaveAlertSettings = (e: React.FormEvent) => {
+    e.preventDefault();
+    const parsedPresets = Array.from(
+      new Set(
+        baristaPresetsText
+          .split(/[,、\s]+/)
+          .map((s) => Math.floor(Number(s.trim())))
+          .filter((n) => Number.isFinite(n) && n >= 1 && n <= 120)
+      )
+    ).sort((a, b) => a - b);
+
+    const defMin = Math.floor(Number(baristaDefaultMin));
+    const overMin = Math.floor(Number(periodOverMin));
+
+    if (parsedPresets.length === 0) {
+      showError("バリスタ画面の選択ボタン候補（1〜120分）を1つ以上入力してください。");
+      return;
+    }
+    if (!Number.isFinite(defMin) || defMin < 1 || defMin > 120) {
+      showError("バリスタ初期アラート時間は1〜120分の間で入力してください。");
+      return;
+    }
+    if (!Number.isFinite(overMin) || overMin < 1 || overMin > 120) {
+      showError("期間集計の超過判定ラインは1〜120分の間で入力してください。");
+      return;
+    }
+
+    const nextPresets = Array.from(new Set([...parsedPresets, defMin])).sort((a, b) => a - b);
+
+    run(async () => {
+      await setDoc(
+        doc(db, "config", "alertSettings"),
+        {
+          baristaPresets: nextPresets,
+          baristaDefaultMin: defMin,
+          periodOverMin: overMin,
+        },
+        { merge: true }
+      );
+      showToast("提供アラート・超過時間の基準を保存しました");
+    });
+  };
 
   // 通常メニュー追加フォーム
   const [newItemName, setNewItemName] = useState("");
@@ -366,7 +432,7 @@ export default function SettingsView({
     setNewItemSetComponents([]);
   };
 
-  // ---- セット専用アイテム（レジ非表示・全カテゴリ対応）追加 ----
+  // ---- セット専用アイテム追加 ----
   const handleAddHiddenItem = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newHiddenItemName.trim() || !hiddenItemCat) return;
@@ -476,8 +542,6 @@ export default function SettingsView({
   };
 
   const currentStoreName = stores.find((st) => st.id === storeId)?.name ?? "メイン";
-
-  // 全カテゴリのセット以外の単品・専用アイテムが候補
   const allNonSetCandidates = menuItems.filter((m) => !m.isSet);
 
   return (
@@ -575,6 +639,94 @@ export default function SettingsView({
             <div className="w-12 h-6.5 bg-stone-200 rounded-full peer peer-checked:bg-[#a8823f] peer-checked:after:translate-x-[22px] after:content-[''] after:absolute after:top-[3px] after:left-[3px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all after:shadow-sm"></div>
           </label>
         </div>
+      </div>
+
+      {/* 提供アラート・超過時間の基準設定 */}
+      <div className="bg-white rounded-xl border border-stone-200 shadow-[0_1px_3px_rgba(40,33,26,0.05)] p-6">
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <h2 className="text-sm font-semibold text-stone-800 flex items-center gap-1.5">
+            提供アラート・超過時間の基準設定
+            <InfoTip
+              text="バリスタ画面で「🚨 最優先」赤枠アラートを出す経過分数（選択肢ボタンと初期値）と、期間集計で「超過注文」としてカウントする経過分数を設定できます。全端末に即座に反映されます。"
+              align="left"
+            />
+          </h2>
+          <button
+            type="button"
+            onClick={() => {
+              setBaristaPresetsText("10, 15, 20");
+              setBaristaDefaultMin("10");
+              setPeriodOverMin("10");
+            }}
+            className="text-[11px] font-semibold text-stone-500 hover:text-stone-800 underline"
+          >
+            標準値(10/15/20分)に戻す
+          </button>
+        </div>
+        <p className="text-xs text-stone-500 mb-4">
+          ハンドドリップや混雑状況に合わせて、アラート発動時間と集計上の超過ラインを調整できます。
+        </p>
+
+        <form onSubmit={handleSaveAlertSettings} className="bg-stone-50 p-4 rounded-lg border border-stone-200 space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 mb-1">
+                バリスタ選択肢ボタン（カンマ区切り）
+              </label>
+              <input
+                type="text"
+                value={baristaPresetsText}
+                onChange={(e) => setBaristaPresetsText(e.target.value)}
+                placeholder="例: 10, 15, 20"
+                className="w-full px-2.5 py-2 border border-stone-300 rounded-md text-sm font-mono bg-white focus:border-[#a8823f] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 mb-1">
+                バリスタ初期アラート基準（分）
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={120}
+                  value={baristaDefaultMin}
+                  onChange={(e) => setBaristaDefaultMin(e.target.value)}
+                  className="w-full px-2.5 py-2 border border-stone-300 rounded-md text-sm font-mono tnum bg-white focus:border-[#a8823f] focus:outline-none"
+                />
+                <span className="text-xs text-stone-500 shrink-0">分</span>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-semibold text-stone-600 mb-1">
+                期間集計の超過注文ライン（分）
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={120}
+                  value={periodOverMin}
+                  onChange={(e) => setPeriodOverMin(e.target.value)}
+                  className="w-full px-2.5 py-2 border border-stone-300 rounded-md text-sm font-mono tnum bg-white focus:border-[#a8823f] focus:outline-none"
+                />
+                <span className="text-xs text-stone-500 shrink-0">分</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="submit"
+              disabled={isSaving}
+              className="bg-stone-900 hover:bg-stone-800 text-white font-medium px-5 py-2 rounded-lg text-xs transition-colors disabled:opacity-50"
+            >
+              アラート基準を保存
+            </button>
+          </div>
+        </form>
       </div>
 
       {/* カテゴリ設定 */}
@@ -706,7 +858,7 @@ export default function SettingsView({
           </form>
         </div>
 
-        {/* セット専用アイテム（レジ非表示・全カテゴリ対応）追加フォーム */}
+        {/* セット専用アイテム追加フォーム */}
         <div className="bg-purple-50/60 border border-purple-200/80 rounded-lg p-3.5">
           <div className="flex items-center gap-1.5 mb-1">
             <span className="text-xs font-bold text-purple-900">セット専用アイテムを追加（レジには表示されません）</span>

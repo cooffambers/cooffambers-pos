@@ -4,7 +4,17 @@ import { useState, useEffect, useMemo, useRef } from "react";
 import dynamic from "next/dynamic";
 import { collection, query, where, orderBy, onSnapshot, doc } from "firebase/firestore";
 import { db, ensureSignedIn } from "../lib/firebase";
-import { Mode, MenuItem, RawMenuItem, Order, CatDef, DEFAULT_CATEGORIES, SetComponent } from "../lib/types";
+import {
+  Mode,
+  MenuItem,
+  RawMenuItem,
+  Order,
+  CatDef,
+  DEFAULT_CATEGORIES,
+  SetComponent,
+  AlertSettings,
+  DEFAULT_ALERT_SETTINGS,
+} from "../lib/types";
 import { parseToNumber } from "../lib/utils";
 import { ToastProvider, useToast } from "../lib/toast";
 import { playOrderChime } from "../lib/sound";
@@ -35,7 +45,6 @@ function parseSetComponents(item: RawMenuItem): SetComponent[] {
       }))
       .filter((c) => c.itemId !== "");
   }
-  // 旧形式（setBeanIds + setCupsPerBean）からの後方互換変換
   if (Array.isArray(item.setBeanIds)) {
     const qty = Number.isFinite(Number(item.setCupsPerBean)) ? Number(item.setCupsPerBean) : 0;
     return item.setBeanIds.map((id) => ({ itemId: String(id), quantity: qty }));
@@ -89,6 +98,8 @@ export default function App() {
   const [stores, setStores] = useState<StoreDef[]>(DEFAULT_STORES);
   const [savedStoreId, setStoreId] = useState(MAIN_STORE_ID);
   const [storesLoaded, setStoresLoaded] = useState(false);
+
+  const [alertSettings, setAlertSettings] = useState<AlertSettings>(DEFAULT_ALERT_SETTINGS);
 
   useEffect(() => {
     const saved = localStorage.getItem("cooffambers-store");
@@ -151,6 +162,32 @@ export default function App() {
       const raw = docSnap.exists() ? (docSnap.data().stores as StoreDef[] | undefined) : undefined;
       setStores(Array.isArray(raw) && raw.length ? raw.map((s) => ({ id: String(s.id), name: String(s.name) })) : DEFAULT_STORES);
       setStoresLoaded(true);
+    });
+    return () => unsubscribe();
+  }, [authReady]);
+
+  useEffect(() => {
+    if (!authReady) return;
+    const unsubscribe = onSnapshot(doc(db, "config", "alertSettings"), (docSnap) => {
+      if (docSnap.exists()) {
+        const d = docSnap.data();
+        const presets = Array.isArray(d.baristaPresets)
+          ? d.baristaPresets.map((n: unknown) => Number(n)).filter((n: number) => Number.isFinite(n) && n >= 1)
+          : DEFAULT_ALERT_SETTINGS.baristaPresets;
+        const defMin = Number.isFinite(Number(d.baristaDefaultMin))
+          ? Number(d.baristaDefaultMin)
+          : DEFAULT_ALERT_SETTINGS.baristaDefaultMin;
+        const overMin = Number.isFinite(Number(d.periodOverMin))
+          ? Number(d.periodOverMin)
+          : DEFAULT_ALERT_SETTINGS.periodOverMin;
+        setAlertSettings({
+          baristaPresets: presets.length > 0 ? presets : DEFAULT_ALERT_SETTINGS.baristaPresets,
+          baristaDefaultMin: defMin >= 1 ? defMin : DEFAULT_ALERT_SETTINGS.baristaDefaultMin,
+          periodOverMin: overMin >= 1 ? overMin : DEFAULT_ALERT_SETTINGS.periodOverMin,
+        });
+      } else {
+        setAlertSettings(DEFAULT_ALERT_SETTINGS);
+      }
     });
     return () => unsubscribe();
   }, [authReady]);
@@ -409,14 +446,45 @@ export default function App() {
             />
           )}
           {authReady && mode === "barista" && (
-            <BaristaView orders={orders} isOrdersLoading={isOrdersLoading} menuItems={menuItems} categories={categories} menuKey={menuKey} soundOn={soundOn} onToggleSound={toggleSound} />
+            <BaristaView
+              orders={orders}
+              isOrdersLoading={isOrdersLoading}
+              menuItems={menuItems}
+              categories={categories}
+              menuKey={menuKey}
+              alertSettings={alertSettings}
+              soundOn={soundOn}
+              onToggleSound={toggleSound}
+            />
           )}
           {authReady && mode === "serve" && (
             <ServeView orders={orders} isOrdersLoading={isOrdersLoading} />
           )}
-          {authReady && mode === "dashboard" && <DashboardView orders={orders} selectedDate={selectedDate} storeName={stores.length > 1 ? storeName : null} menuItems={menuItems} categories={categories} />}
-          {authReady && mode === "period" && <PeriodView stores={stores} />}
-          {authReady && mode === "settings" && <SettingsView menuKey={menuKey} stores={stores} storeId={storeId} onChangeStore={changeStore} menuItems={menuItems} categories={categories} useTicket={useTicket} showAvgTime={showAvgTime} />}
+          {authReady && mode === "dashboard" && (
+            <DashboardView
+              orders={orders}
+              selectedDate={selectedDate}
+              storeName={stores.length > 1 ? storeName : null}
+              menuItems={menuItems}
+              categories={categories}
+            />
+          )}
+          {authReady && mode === "period" && (
+            <PeriodView stores={stores} alertSettings={alertSettings} />
+          )}
+          {authReady && mode === "settings" && (
+            <SettingsView
+              menuKey={menuKey}
+              stores={stores}
+              storeId={storeId}
+              onChangeStore={changeStore}
+              menuItems={menuItems}
+              categories={categories}
+              useTicket={useTicket}
+              showAvgTime={showAvgTime}
+              alertSettings={alertSettings}
+            />
+          )}
         </main>
       </div>
     </ToastProvider>

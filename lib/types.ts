@@ -13,6 +13,18 @@ export const DEFAULT_CATEGORIES: CatDef[] = [
   { id: "other", name: "その他", hasTemp: false },
 ];
 
+export interface AlertSettings {
+  baristaPresets: number[]; // 例: [10, 15, 20]
+  baristaDefaultMin: number; // 例: 10
+  periodOverMin: number; // 例: 10
+}
+
+export const DEFAULT_ALERT_SETTINGS: AlertSettings = {
+  baristaPresets: [10, 15, 20],
+  baristaDefaultMin: 10,
+  periodOverMin: 10,
+};
+
 export interface SetComponent {
   itemId: string;
   quantity: number; // 1セットあたりの消費数（例: 0.5, 1, 0）

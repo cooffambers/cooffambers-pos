@@ -1,18 +1,21 @@
 "use client";
 
-import React, { useState, useCallback, useMemo } from "react";
+import React, { useState, useCallback, useMemo, useEffect } from "react";
 import { collection, query, where, getDocs, doc, getDoc } from "firebase/firestore";
 import { db } from "../lib/firebase";
-import { Order, MenuItem, RawMenuItem, SetComponent } from "../lib/types";
+import {
+  Order,
+  MenuItem,
+  RawMenuItem,
+  SetComponent,
+  AlertSettings,
+  DEFAULT_ALERT_SETTINGS,
+} from "../lib/types";
 import { escapeCsv, baseItemId, parseToNumber } from "../lib/utils";
 import { useToast } from "../lib/toast";
 import { InfoTip } from "../lib/info";
 import { StoreDef, MAIN_STORE_ID, menuDocId, orderStoreId } from "../lib/stores";
 
-// ==========================================
-// 期間集計（PeriodView）
-// 複数日をまたいだ売上推移・時間帯ピーク・提供時間・商品別出数（セット内訳展開対応）・CSV出力
-// ==========================================
 const toDateStr = (d: Date) => d.toISOString().split("T")[0];
 
 function toMillis(val: unknown): number | null {
@@ -82,7 +85,13 @@ function downloadCsv(filename: string, headers: string[], rows: (string | number
   URL.revokeObjectURL(url);
 }
 
-export default function PeriodView({ stores }: { stores: StoreDef[] }) {
+export default function PeriodView({
+  stores,
+  alertSettings = DEFAULT_ALERT_SETTINGS,
+}: {
+  stores: StoreDef[];
+  alertSettings?: AlertSettings;
+}) {
   const { showError } = useToast();
   const today = useMemo(() => new Date(), []);
   const defaultFrom = useMemo(() => {
@@ -95,12 +104,16 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
   const [to, setTo] = useState(toDateStr(today));
   const [loading, setLoading] = useState(false);
   const [orders, setOrders] = useState<Order[] | null>(null);
-  // 営業日+店舗ごとのメニュー定義（セット商品の内訳展開に使用）
   const [menusByKey, setMenusByKey] = useState<Record<string, MenuItem[]>>({});
   const [storeFilter, setStoreFilter] = useState("all");
   const [expandSetItems, setExpandSetItems] = useState(false);
   const [showAllProducts, setShowAllProducts] = useState(false);
   const [selectedCategory, setSelectedCategory] = useState("ALL");
+  const [overThresholdMin, setOverThresholdMin] = useState<number>(alertSettings.periodOverMin);
+
+  useEffect(() => {
+    setOverThresholdMin(alertSettings.periodOverMin);
+  }, [alertSettings.periodOverMin]);
 
   const storeLabel =
     storeFilter === "all" ? null : stores.find((s) => s.id === storeFilter)?.name ?? storeFilter;
@@ -125,7 +138,6 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
         }
       });
 
-      // セット内訳展開用に該当営業日のメニューマスタを並列取得
       const menuEntries = await Promise.all(
         Array.from(menuKeys).map(async (mKey) => {
           try {
@@ -163,7 +175,6 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
     }
   }, [from, to, showError]);
 
-  // 店舗フィルタ済み有効注文（取消除く）
   const validOrders = useMemo(() => {
     if (!orders) return [];
     return orders
@@ -175,7 +186,6 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
       .sort((a, b) => (toMillis(a.createdAt) ?? 0) - (toMillis(b.createdAt) ?? 0));
   }, [orders, storeFilter]);
 
-  // セット商品の内訳解決ヘルパー
   const resolveOrderItems = useCallback(
     (order: Order) => {
       const mKey = menuDocId(order.date, orderStoreId(order));
@@ -238,7 +248,6 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
     [menusByKey, expandSetItems]
   );
 
-  // 全集計（サマリー・完了時間・日別・時間帯別・商品別）
   const agg = useMemo(() => {
     if (!orders) return null;
 
@@ -247,7 +256,8 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
     let totalItemsCount = 0;
 
     const durationsSec: number[] = [];
-    let over10MinCount = 0;
+    const overThresholdSec = Math.max(1, overThresholdMin) * 60;
+    let overThresholdCount = 0;
 
     const dailyMap = new Map<
       string,
@@ -302,7 +312,7 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
           validDurSec = diff;
           durationsSec.push(diff);
           dEntry.durations.push(diff);
-          if (diff >= 600) over10MinCount += 1;
+          if (diff >= overThresholdSec) overThresholdCount += 1;
         }
       }
 
@@ -397,9 +407,9 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
       minCompletionSec,
       maxCompletionSec,
       measuredCount: durationsSec.length,
-      over10MinCount,
+      overThresholdCount,
     };
-  }, [orders, validOrders, resolveOrderItems]);
+  }, [orders, validOrders, resolveOrderItems, overThresholdMin]);
 
   const categories = useMemo(() => {
     const set = new Set<string>(["ALL"]);
@@ -419,7 +429,6 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
     [filteredProducts, showAllProducts]
   );
 
-  // CSV 出力群
   const suffix = `${from}_${to}${storeLabel ? `_${storeLabel}` : ""}`;
 
   const handleExportDailyCSV = () => {
@@ -620,7 +629,7 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
           </button>
         </div>
 
-        {/* セット内訳展開トグル */}
+        {/* セット内訳展開トグル & 超過時間基準 */}
         <div className="pt-3 border-t border-stone-100 flex flex-wrap items-center justify-between gap-3">
           <label className="inline-flex items-center gap-2 cursor-pointer select-none">
             <input
@@ -632,11 +641,23 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
             <span className="text-xs font-semibold text-stone-700">
               セット商品の内訳を構成アイテム（飲み比べ各豆・フード等）に展開して集計
             </span>
-            <InfoTip
-              text="オンにすると、飲み比べセット等の注文を個別の構成アイテム・杯数に分解してランキングや提供点数に合算します。"
-              align="left"
-            />
           </label>
+
+          <div className="flex items-center gap-2 bg-stone-50 px-3 py-1.5 rounded-lg border border-stone-200">
+            <span className="text-xs font-semibold text-stone-600">超過判定ライン:</span>
+            <input
+              type="number"
+              min={1}
+              max={120}
+              value={overThresholdMin}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 1) setOverThresholdMin(Math.floor(v));
+              }}
+              className="w-16 px-2 py-0.5 text-xs font-mono font-bold text-right border border-stone-300 rounded bg-white tnum focus:outline-none focus:border-[#8a7390]"
+            />
+            <span className="text-xs text-stone-500">分以上</span>
+          </div>
         </div>
       </div>
 
@@ -674,11 +695,11 @@ export default function PeriodView({ stores }: { stores: StoreDef[] }) {
               }
             />
             <Stat
-              label="10分超過注文"
-              value={`${agg.over10MinCount}件`}
+              label={`${overThresholdMin}分超過注文`}
+              value={`${agg.overThresholdCount}件`}
               sub={
                 agg.measuredCount > 0
-                  ? `計測${agg.measuredCount}件中 (${Math.round((agg.over10MinCount / agg.measuredCount) * 100)}%)`
+                  ? `計測${agg.measuredCount}件中 (${Math.round((agg.overThresholdCount / agg.measuredCount) * 100)}%)`
                   : "-"
               }
             />
