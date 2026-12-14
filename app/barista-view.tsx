@@ -26,6 +26,7 @@ interface BeanBatchTask {
   oldestOrderMs: number;
   oldestTicket: string | null;
   orderCount: number;
+  hasCompletingOrder: boolean;
   priorityScore: number;
   isUrgent: boolean;
 }
@@ -209,6 +210,7 @@ export default function BaristaView({
         oldestCreatedAt: number;
         oldestTicket: string | null;
         orderIds: Set<string>;
+        hasCompletingOrder: boolean;
       }
     >();
 
@@ -221,7 +223,8 @@ export default function BaristaView({
       isFromSet: boolean,
       createdAtMs: number,
       ticket: string | null,
-      orderId: string
+      orderId: string,
+      completesOrder: boolean
     ) => {
       if (cups <= 0) return;
       const existing = beanMap.get(beanId) ?? {
@@ -232,12 +235,17 @@ export default function BaristaView({
         oldestCreatedAt: createdAtMs,
         oldestTicket: ticket,
         orderIds: new Set<string>(),
+        hasCompletingOrder: false,
       };
 
       if (isFromSet) {
         existing.setCups += cups;
       } else {
         existing.singleCups += cups;
+      }
+
+      if (completesOrder) {
+        existing.hasCompletingOrder = true;
       }
 
       if (createdAtMs < existing.oldestCreatedAt) {
@@ -258,6 +266,22 @@ export default function BaristaView({
           : now;
       const elapsedMs = Math.max(0, now - createdAtMs);
 
+      // 伝票全体で「未提供（!served）の品目」を展開し、残り1種類のターゲットだけで伝票が完結するかを判定
+      const unservedTargets = new Set<string>();
+      (order.items || []).forEach((ci) => {
+        if (ci.served) return;
+        const rId = baseItemId(ci.id);
+        const mDef = menuById.get(rId) ?? menuByName.get(ci.name);
+        const comps = getSetComponents(mDef);
+        if (comps.length > 0) {
+          comps.forEach((c) => {
+            if (c.quantity > 0) unservedTargets.add(c.itemId);
+          });
+        } else {
+          unservedTargets.add(mDef?.id ?? ci.name);
+        }
+      });
+
       (order.items || []).forEach((cartItem, idx) => {
         if (cartItem.served) return;
 
@@ -275,6 +299,7 @@ export default function BaristaView({
             const targetId = target?.id ?? comp.itemId;
             const targetName = target?.name ?? comp.itemId;
             const expandedQty = Math.round(cartItem.quantity * comp.quantity * 10) / 10;
+            const completesOrder = unservedTargets.size === 1 && unservedTargets.has(targetId);
 
             queueList.push({
               key: `${order.id}-${cartItem.id}-${idx}-set-${cIdx}`,
@@ -295,7 +320,8 @@ export default function BaristaView({
               true,
               createdAtMs,
               order.ticketNumber ?? null,
-              order.id
+              order.id,
+              completesOrder
             );
           });
         } else {
@@ -304,6 +330,7 @@ export default function BaristaView({
 
           const targetId = menuDef?.id ?? cartItem.name;
           const targetName = menuDef?.name ?? cartItem.name;
+          const completesOrder = unservedTargets.size === 1 && unservedTargets.has(targetId);
 
           queueList.push({
             key: `${order.id}-${cartItem.id}-${idx}`,
@@ -324,7 +351,8 @@ export default function BaristaView({
             false,
             createdAtMs,
             order.ticketNumber ?? null,
-            order.id
+            order.id,
+            completesOrder
           );
         }
       });
@@ -338,7 +366,8 @@ export default function BaristaView({
       const oldestOrderMs = Math.max(0, now - info.oldestCreatedAt);
       const waitSeconds = Math.floor(oldestOrderMs / 1000);
       const orderCount = info.orderIds.size;
-      const priorityScore = waitSeconds + totalCups * 30 + orderCount * 15;
+      const reachBonus = info.hasCompletingOrder ? 90 : 0;
+      const priorityScore = waitSeconds * 2 + totalCups * 10 + orderCount * 10 + reachBonus;
 
       return {
         beanId: info.beanId,
@@ -350,6 +379,7 @@ export default function BaristaView({
         oldestOrderMs,
         oldestTicket: info.oldestTicket,
         orderCount,
+        hasCompletingOrder: info.hasCompletingOrder,
         priorityScore,
         isUrgent: oldestOrderMs >= urgentThresholdMs,
       };
@@ -526,24 +556,32 @@ export default function BaristaView({
                     }`}
                   >
                     <div>
-                      <div className="flex items-center justify-between gap-2 mb-3">
-                        {task.isUrgent ? (
-                          <span className="inline-flex items-center gap-1.5 bg-red-600 text-white text-xs font-black px-3 py-1 rounded-full tracking-wider animate-pulse">
-                            🚨 最優先（長時間待機）
-                          </span>
-                        ) : (
-                          <span
-                            className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-black tracking-wider ${
-                              rank === 1
-                                ? "bg-zinc-900 text-amber-400"
-                                : rank === 2
-                                ? "bg-zinc-800 text-white"
-                                : "bg-zinc-100 text-zinc-600"
-                            }`}
-                          >
-                            優先 {rank}位
-                          </span>
-                        )}
+                      <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {task.isUrgent ? (
+                            <span className="inline-flex items-center gap-1.5 bg-red-600 text-white text-xs font-black px-3 py-1 rounded-full tracking-wider animate-pulse">
+                              🚨 最優先（長時間待機）
+                            </span>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-black tracking-wider ${
+                                rank === 1
+                                  ? "bg-zinc-900 text-amber-400"
+                                  : rank === 2
+                                  ? "bg-zinc-800 text-white"
+                                  : "bg-zinc-100 text-zinc-600"
+                              }`}
+                            >
+                              優先 {rank}位
+                            </span>
+                          )}
+
+                          {task.hasCompletingOrder && (
+                            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                              ⚡ あと1品で完結
+                            </span>
+                          )}
+                        </div>
 
                         <span
                           className={`text-xs font-extrabold tnum px-2 py-0.5 rounded ${
